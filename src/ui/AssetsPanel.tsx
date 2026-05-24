@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, useRef, type MouseEvent, type ReactElement } from 'react';
 import styled from 'styled-components';
 import type { SchemaState, Wire } from '../domain/types';
+import type { PortDraft, PortWireDraft } from './customComponentEditor/utils';
 import { useAppStore } from '../state/appStore';
 import { getWireLengthCentimeters, resolveWirePoints } from '../shared/wireGeometry';
 import { Icon } from './Icon';
 import menuIcon from './icons/20px/outline/facilities/menu-20.svg';
-import plusIcon from './icons/20px/outline/edit/plus-20.svg';
 import frameIcon from './icons/20px/outline/other/frame-20.svg';
 import playIcon from './icons/20px/outline/player/play.svg';
 import backIcon from './icons/20px/outline/arrow/back-20.svg';
@@ -19,56 +19,110 @@ import exportIcon from './icons/20px/outline/connection/export-20.svg';
 import copyIcon from './icons/20px/outline/facilities/copy-20.svg';
 import trashIcon from './icons/20px/outline/facilities/trash-20.svg';
 import editIcon from './icons/20px/outline/edit/adjust-20.svg';
+import folderIcon from './icons/20px/outline/facilities/folder-20.svg';
+import curveIcon from './icons/20px/outline/facilities/curve.svg';
+import stackIcon from './icons/20px/outline/facilities/stack.svg';
 
 interface ToggleButtonProps {
   $active?: boolean;
   $selected?: boolean;
 }
 
-const Panel = styled.aside`
-  width: 280px;
-  min-width: 280px;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+const CreateCustomButton = styled.button`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-right: 4px;
+  transition: background 0.15s, color 0.15s;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  &:active {
+    background: rgba(255, 255, 255, 0.12);
+  }
+`;
+
+const Panel = styled.div`
+  width: 300px;
+  min-width: 300px;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
   background: linear-gradient(180deg, #1b1e25, #171a21);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  color: #eef2f7;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.02);
 `;
 
 const Brand = styled.div`
   position: relative;
-  padding: 16px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.018), rgba(255, 255, 255, 0));
+`;
+
+const WorkspacePicker = styled.button`
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  text-align: left;
 `;
 
 const BrandRow = styled.div`
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 `;
 
 const BrandTitle = styled.div`
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
+  color: #f5f7fb;
+  line-height: 1.15;
 `;
 
 const BrandSubtitle = styled.div`
-  margin-top: 4px;
-  color: #8d96a8;
-  font-size: 12px;
+  color: #979dab;
+  font-size: 11px;
+  line-height: 1.3;
 `;
 
 const MenuButton = styled.button`
   width: 30px;
   height: 30px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #1f2430;
-  color: #e8ecf3;
-  font-size: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.03);
+  color: #dfe5ee;
+  font-size: 16px;
   line-height: 1;
+  transition: background 120ms ease, border-color 120ms ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.055);
+    border-color: rgba(255, 255, 255, 0.06);
+  }
 `;
 
 const MenuPopover = styled.div`
@@ -120,86 +174,106 @@ const MenuDivider = styled.div`
 `;
 
 const TabBar = styled.div`
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
-  padding: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0;
+`;
+
+const TabBarRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  background: rgba(0, 0, 0, 0.04);
 `;
 
 const TabButton = styled.button<ToggleButtonProps>`
-  border: 1px solid ${({ $active }) => ($active ? 'rgba(91, 140, 255, 0.7)' : 'rgba(255,255,255,0.08)')};
-  background: ${({ $active }) => ($active ? 'rgba(91, 140, 255, 0.16)' : '#1f2430')};
-  color: ${({ $active }) => ($active ? '#ffffff' : '#e8ecf3')};
-  border-radius: 10px;
-  padding: 8px 10px;
-  font-size: 13px;
+  border: 1px solid ${({ $active }) => ($active ? 'rgba(255,255,255,0.035)' : 'transparent')};
+  background: ${({ $active }) => ($active ? 'rgba(255, 255, 255, 0.07)' : 'transparent')};
+  color: ${({ $active }) => ($active ? '#ffffff' : '#a9b0bc')};
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+
+  &:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.045);
+  }
 `;
 
 const SidebarBody = styled.div`
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0 0 10px;
+
+  &::-webkit-scrollbar {
+    width: 10px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
 `;
 
 const Section = styled.section`
-  padding: 12px 12px 0;
+  padding: 0;
 `;
 
-const SectionHeader = styled.div`
+const TreeSection = styled.section`
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+`;
+
+const TreeSectionHeader = styled.div`
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 12px;
+  padding: 12px 16px 8px;
 `;
 
-const SectionTitle = styled.h2`
-  margin: 0 0 10px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+const TreeSectionTitle = styled.h3`
+  margin: 0;
+  color: #e7ecf3;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
   text-transform: uppercase;
-  color: #8d96a8;
 `;
 
-const CardList = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+const TreePanelBody = styled.div`
+  padding: 0 0 6px;
 `;
 
-const AssetCard = styled.div<ToggleButtonProps>`
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
-  background: ${({ $selected }) => ($selected ? 'rgba(91, 140, 255, 0.16)' : '#1f2430')};
-  color: inherit;
-  text-align: left;
-  display: grid;
-  gap: 4px;
-  position: relative;
+const SectionHeadTitle = styled.h3`
+  margin: 0;
+  color: #f1f3f7;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 `;
 
-const AssetName = styled.div`
-  font-weight: 600;
-`;
-
-const AssetMeta = styled.div`
-  color: #8d96a8;
-  font-size: 12px;
-`;
-
-const AssetHeader = styled.div`
-  padding-right: 30px;
+const SectionHeadMeta = styled.span`
+  color: #8d94a2;
+  font-size: 10px;
 `;
 
 const SmallButton = styled.button`
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #14171d;
-  color: #e8ecf3;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.03);
+  color: #e5ebf5;
   border-radius: 8px;
   padding: 6px 8px;
   min-width: 32px;
@@ -207,6 +281,12 @@ const SmallButton = styled.button`
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: background 120ms ease, border-color 120ms ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.06);
+  }
 `;
 
 const SmallButtonIcon = styled(Icon)`
@@ -214,31 +294,29 @@ const SmallButtonIcon = styled(Icon)`
   height: 14px;
 `;
 
-const GroupSection = styled.section`
-  display: grid;
-  gap: 10px;
-  padding: 0 12px 16px;
-`;
-
 const GroupHeader = styled.div`
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 0;
 `;
 
 const GroupTitle = styled.h3`
   margin: 0;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: #8d96a8;
+  color: #969eac;
 `;
 
 const GroupCount = styled.span`
-  color: #8d96a8;
-  font-size: 12px;
+  color: #848c9a;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.025);
 `;
 
 const ContextMenu = styled.div`
@@ -287,40 +365,43 @@ const ContextMenuDivider = styled.div`
   background: rgba(255, 255, 255, 0.08);
 `;
 
-const LayersList = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-`;
-
 const LayerRow = styled.button<ToggleButtonProps>`
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid ${({ $selected }) => ($selected ? 'rgba(91, 140, 255, 0.7)' : 'rgba(255,255,255,0.08)')};
-  border-radius: 10px;
-  background: ${({ $selected }) => ($selected ? 'rgba(91, 140, 255, 0.16)' : '#1f2430')};
-  color: #e8ecf3;
+  max-width: 100%;
+  overflow: hidden;
+  min-height: 32px;
+  padding: 5px 16px;
+  border: 1px solid ${({ $selected }) => ($selected ? 'rgba(151, 171, 255, 0.16)' : 'transparent')};
+  border-radius: 0;
+  background: ${({ $selected }) => ($selected ? 'rgba(104, 126, 255, 0.11)' : 'transparent')};
+  color: #e5ebf3;
   text-align: left;
+  transition: background 120ms ease, border-color 120ms ease;
+
+  &:hover {
+    background: ${({ $selected }) => ($selected ? 'rgba(104, 126, 255, 0.14)' : 'rgba(255, 255, 255, 0.03)')};
+  }
 `;
 
 const LayerMeta = styled.span`
-  color: #8d96a8;
-  font-size: 12px;
+  color: #7f8796;
+  font-size: 10px;
+  white-space: nowrap;
 `;
 
 const LayerTree = styled.div`
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
 `;
 
 const LayerGroup = styled.div`
   display: grid;
-  gap: 6px;
+  gap: 0;
 `;
 
 const LayerGroupToggle = styled.div<ToggleButtonProps>`
@@ -329,49 +410,97 @@ const LayerGroupToggle = styled.div<ToggleButtonProps>`
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid ${({ $selected }) => ($selected ? 'rgba(91, 140, 255, 0.7)' : 'rgba(255,255,255,0.08)')};
-  border-radius: 10px;
-  background: ${({ $selected }) => ($selected ? 'rgba(91, 140, 255, 0.16)' : '#1f2430')};
-  color: #e8ecf3;
+  max-width: 100%;
+  overflow: hidden;
+  min-height: 32px;
+  padding: 5px 16px;
+  border: 1px solid ${({ $selected }) => ($selected ? 'rgba(151, 171, 255, 0.16)' : 'transparent')};
+  border-radius: 0;
+  background: ${({ $selected }) => ($selected ? 'rgba(104, 126, 255, 0.11)' : 'transparent')};
+  color: #e5ebf3;
   text-align: left;
   cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+
+  &:hover {
+    background: ${({ $selected }) => ($selected ? 'rgba(104, 126, 255, 0.14)' : 'rgba(255, 255, 255, 0.03)')};
+  }
 `;
 
 const LayerToggleLeft = styled.span`
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+`;
+
+const TreeLeading = styled.span<{ $depth?: number }>`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: ${({ $depth = 0 }) => 2 + $depth * 12}px;
+`;
+
+const TreeToggleButton = styled.button`
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #99a1ae;
+`;
+
+const TreeSpacer = styled.span`
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  flex: 0 0 14px;
+`;
+
+const TreeTypeIcon = styled(Icon)`
+  width: 14px;
+  height: 14px;
+  opacity: 0.78;
+`;
+
+const TreeRowMain = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 `;
 
 const LayerCaret = styled.span<{ $collapsed: boolean }>`
   display: inline-flex;
-  width: 18px;
+  width: 16px;
   align-items: center;
   justify-content: center;
-  color: #8d96a8;
-  font-size: 11px;
+  color: #98a0ad;
+  font-size: 10px;
   transform: rotate(${({ $collapsed }) => ($collapsed ? '-90deg' : '0deg')});
   transition: transform 120ms ease;
 `;
 
 const LayerChildren = styled.div`
   display: grid;
-  gap: 6px;
-  margin-left: 10px;
-  padding-left: 14px;
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 0;
+  margin-left: 0;
+  padding-left: 0;
+  border-left: 0;
 `;
 
 const LayerChildRow = styled(LayerRow)`
-  padding-left: 12px;
+  padding-left: 16px;
 `;
 
 const LayerEmptyState = styled.div`
-  color: #8d96a8;
-  font-size: 12px;
-  padding: 6px 10px 6px 32px;
+  color: #8b93a1;
+  font-size: 11px;
+  padding: 10px 16px 8px 28px;
 `;
 
 const GroupHeaderButton = styled.button`
@@ -385,6 +514,47 @@ const GroupHeaderButton = styled.button`
   color: inherit;
   padding: 0;
   text-align: left;
+`;
+
+const HeaderActions = styled.div`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+`;
+
+const GroupTitleRow = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+`;
+
+const AssetEditButton = styled(SmallButton)`
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+
+  ${LayerRow}:hover &,
+  ${LayerRow}[data-selected='true'] & {
+    opacity: 1;
+    pointer-events: auto;
+  }
+`;
+
+const TreeTitle = styled.span`
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.2;
+  color: #e3e8f0;
+`;
+
+const TreeMetaColumn = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 `;
 
 type LayerKind = 'section' | 'instance' | 'wire' | 'asset';
@@ -435,8 +605,15 @@ interface AssetsPanelProps {
   projectName: string;
   workspaceLabel: string;
   workspaceKind: 'project' | 'blueprint';
-  onCreateAsset: () => void;
-  onEditAsset: (assetId: string) => void;
+  activeEditorAssetId?: string | null;
+  activeEditorTabMode?: 'create' | 'edit' | null;
+  activeEditorDraft?: PortDraft[] | null;
+  activeEditorWireDraft?: PortWireDraft[] | null;
+  activeEditorSelectedWireId?: string | null;
+  onSelectEditorWire?: (wireId: string | null) => void;
+  // options: { kind?: 'base' | 'custom' | 'blueprint' }
+  onCreateAsset?: (options?: { kind?: 'base' | 'custom' | 'blueprint' }) => void;
+  onEditAsset?: (assetId: string) => void;
   onCreateSection: () => void;
   onBackToProject: () => void;
   onCenterLayer: (request: { kind: 'section' | 'instance' | 'wire' | 'asset'; id: string }) => void;
@@ -627,6 +804,12 @@ export const AssetsPanel = ({
   projectName,
   workspaceLabel,
   workspaceKind,
+  activeEditorAssetId,
+  activeEditorTabMode,
+  activeEditorDraft,
+  activeEditorWireDraft,
+  activeEditorSelectedWireId,
+  onSelectEditorWire,
   onCreateAsset,
   onEditAsset,
   onCreateSection,
@@ -675,6 +858,8 @@ export const AssetsPanel = ({
     custom: assets.filter((asset) => (asset.kind ?? 'custom') === 'custom'),
     blueprint: assets.filter((asset) => (asset.kind ?? 'custom') === 'blueprint'),
   }), [assets]);
+
+  const editorAsset = activeEditorAssetId ? assets.find((a) => a.id === activeEditorAssetId) ?? null : null;
 
   const panelRef = useRef<HTMLDivElement | null>(null);
 
@@ -795,12 +980,15 @@ export const AssetsPanel = ({
             }
           }}
         >
-          <LayerToggleLeft style={{ paddingLeft: depth * 12 }}>
-            <SmallButton type="button" aria-label={isCollapsed ? 'Развернуть секцию' : 'Свернуть секцию'} onClick={(event) => { event.preventDefault(); event.stopPropagation(); toggleSectionCollapsed(node.section.id); }} style={{ width: 24, height: 24, minWidth: 24, minHeight: 24, padding: 0, borderRadius: 999 }}>
+          <TreeLeading $depth={depth}>
+            <TreeToggleButton type="button" aria-label={isCollapsed ? 'Развернуть секцию' : 'Свернуть секцию'} onClick={(event) => { event.preventDefault(); event.stopPropagation(); toggleSectionCollapsed(node.section.id); }}>
               <LayerCaret $collapsed={isCollapsed}>▾</LayerCaret>
-            </SmallButton>
-            <span>Section {node.section.name}</span>
-          </LayerToggleLeft>
+            </TreeToggleButton>
+            <TreeRowMain>
+              <TreeTypeIcon src={folderIcon} label="Section" />
+              <TreeTitle>{node.section.name}</TreeTitle>
+            </TreeRowMain>
+          </TreeLeading>
           <LayerMeta>{node.children.length + node.instances.length + node.wires.length}</LayerMeta>
         </LayerGroupToggle>
 
@@ -819,7 +1007,13 @@ export const AssetsPanel = ({
                   onContextMenu={(event) => openLayerContextMenu('instance', instance.id, event)}
                   onDoubleClick={() => onCenterLayer({ kind: 'instance', id: instance.id })}
                 >
-                  <span>{asset?.name ?? 'Instance'}</span>
+                  <TreeLeading $depth={depth + 1}>
+                    <TreeSpacer />
+                    <TreeRowMain>
+                      <TreeTypeIcon src={stackIcon} label="Instance" />
+                      <TreeTitle>{asset?.name ?? 'Instance'}</TreeTitle>
+                    </TreeRowMain>
+                  </TreeLeading>
                   <LayerMeta>{Math.round(instance.position.x)}, {Math.round(instance.position.y)}</LayerMeta>
                 </LayerChildRow>
               );
@@ -835,7 +1029,13 @@ export const AssetsPanel = ({
                   onContextMenu={(event) => openLayerContextMenu('wire', wire.id, event)}
                   onDoubleClick={() => onCenterLayer({ kind: 'wire', id: wire.id })}
                 >
-                  <span>{formatWireTitle(wire, getWireLengthCentimeters(schema, wire))}</span>
+                  <TreeLeading $depth={depth + 1}>
+                    <TreeSpacer />
+                    <TreeRowMain>
+                      <TreeTypeIcon src={curveIcon} label="Wire" />
+                      <TreeTitle>{formatWireTitle(wire, getWireLengthCentimeters(schema, wire))}</TreeTitle>
+                    </TreeRowMain>
+                  </TreeLeading>
                   <LayerMeta>{Math.round(getWireLengthCentimeters(schema, wire))} см</LayerMeta>
                 </LayerChildRow>
               );
@@ -853,82 +1053,82 @@ export const AssetsPanel = ({
     <Panel ref={panelRef}>
       <Brand>
         <BrandRow>
-          <div>
+          <WorkspacePicker type="button" aria-label="Выбрать рабочее пространство">
             <BrandTitle>{projectName}</BrandTitle>
             <BrandSubtitle>{workspaceLabel}</BrandSubtitle>
-          </div>
-          <MenuButton type="button" aria-label="More options" onClick={() => setIsMenuOpen((value) => !value)}>
-            <Icon src={menuIcon} label="More options" />
+          </WorkspacePicker>
+          <MenuButton type="button" aria-label="Дополнительные действия" onClick={() => setIsMenuOpen((value) => !value)}>
+            <Icon src={menuIcon} label="Дополнительные действия" />
           </MenuButton>
         </BrandRow>
         {isMenuOpen && (
           <MenuPopover>
             <MenuItem type="button" onClick={() => { setEditorMode(editorMode === 'edit' ? 'view' : 'edit'); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={backIcon} label="View mode" />
-                <span>View mode</span>
+                <MenuItemIcon src={backIcon} label="Режим просмотра" />
+                <span>Режим просмотра</span>
               </MenuItemLeft>
-              <span>{editorMode === 'edit' ? 'Off' : 'On'}</span>
+              <span>{editorMode === 'edit' ? 'Выкл' : 'Вкл'}</span>
             </MenuItem>
             <MenuItem type="button" onClick={() => { toggleGrid(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={gridIcon} label="Grid" />
-                <span>Grid</span>
+                <MenuItemIcon src={gridIcon} label="Сетка" />
+                <span>Сетка</span>
               </MenuItemLeft>
               <span>G</span>
             </MenuItem>
             <MenuItem type="button" onClick={() => { toggleSnapToGrid(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={pinIcon} label="Snap" />
-                <span>Snap</span>
+                <MenuItemIcon src={pinIcon} label="Привязка" />
+                <span>Привязка</span>
               </MenuItemLeft>
               <span>S</span>
             </MenuItem>
             <MenuDivider />
             <MenuItem type="button" onClick={() => { undo(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={undoIcon} label="Undo" />
-                <span>Undo</span>
+                <MenuItemIcon src={undoIcon} label="Отменить" />
+                <span>Отменить</span>
               </MenuItemLeft>
               <span>⌘Z</span>
             </MenuItem>
             <MenuItem type="button" onClick={() => { redo(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={redoIcon} label="Redo" />
-                <span>Redo</span>
+                <MenuItemIcon src={redoIcon} label="Повторить" />
+                <span>Повторить</span>
               </MenuItemLeft>
               <span>⇧⌘Z</span>
             </MenuItem>
             <MenuDivider />
             <MenuItem type="button" onClick={() => { onImportJson(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={importIcon} label="Import JSON" />
-                <span>Import JSON</span>
+                <MenuItemIcon src={importIcon} label="Импорт JSON" />
+                <span>Импорт JSON</span>
               </MenuItemLeft>
             </MenuItem>
             <MenuItem type="button" onClick={() => { onExportJson(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={exportIcon} label="Export JSON" />
-                <span>Export JSON</span>
+                <MenuItemIcon src={exportIcon} label="Экспорт JSON" />
+                <span>Экспорт JSON</span>
               </MenuItemLeft>
             </MenuItem>
             <MenuItem type="button" onClick={() => { onExportPng(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={exportIcon} label="Export PNG" />
-                <span>Export PNG</span>
+                <MenuItemIcon src={exportIcon} label="Экспорт PNG" />
+                <span>Экспорт PNG</span>
               </MenuItemLeft>
             </MenuItem>
             <MenuItem type="button" onClick={() => { onExportSvg(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={exportIcon} label="Export SVG" />
-                <span>Export SVG</span>
+                <MenuItemIcon src={exportIcon} label="Экспорт SVG" />
+                <span>Экспорт SVG</span>
               </MenuItemLeft>
             </MenuItem>
             <MenuDivider />
             <MenuItem type="button" onClick={() => { onReset(); setIsMenuOpen(false); }}>
               <MenuItemLeft>
-                <MenuItemIcon src={refreshIcon} label="Reset view" />
-                <span>Reset view</span>
+                <MenuItemIcon src={refreshIcon} label="Сбросить вид" />
+                <span>Сбросить вид</span>
               </MenuItemLeft>
             </MenuItem>
             {workspaceKind === 'blueprint' && (
@@ -936,8 +1136,8 @@ export const AssetsPanel = ({
                 <MenuDivider />
                 <MenuItem type="button" onClick={() => { onBackToProject(); setIsMenuOpen(false); }}>
                   <MenuItemLeft>
-                    <MenuItemIcon src={backIcon} label="Back to project" />
-                    <span>Back to project</span>
+                    <MenuItemIcon src={backIcon} label="Назад к проекту" />
+                    <span>Назад к проекту</span>
                   </MenuItemLeft>
                 </MenuItem>
               </>
@@ -946,199 +1146,288 @@ export const AssetsPanel = ({
         )}
       </Brand>
 
-      <TabBar>
-        <TabButton type="button" $active={activeTab === 'layers'} onClick={() => setActiveTab('layers')}>
-          Layers
-        </TabButton>
-        <TabButton type="button" $active={activeTab === 'assets'} onClick={() => setActiveTab('assets')}>
-          Assets
-        </TabButton>
-      </TabBar>
+      <TabBarRow>
+        <TabBar>
+          <TabButton type="button" $active={activeTab === 'layers'} onClick={() => setActiveTab('layers')}>
+            Слои
+          </TabButton>
+          <TabButton type="button" $active={activeTab === 'assets'} onClick={() => setActiveTab('assets')}>
+            Ассеты
+          </TabButton>
+        </TabBar>
+      </TabBarRow>
 
       <SidebarBody>
         {activeTab === 'layers' && (
-          <Section>
-            <SectionHeader>
-              <SectionTitle>Layers</SectionTitle>
-              <SmallButton type="button" title="New area" aria-label="New area" onClick={onCreateSection}>
-                <SmallButtonIcon src={frameIcon} label="New area" />
-              </SmallButton>
-            </SectionHeader>
-            <LayerTree>
-              {layerTree.roots.map((node) => renderLayerNode(node, 0, { value: 0 }))}
-              {layerTree.rootInstances.map((instance) => {
-                const asset = schema.assets.find((item) => item.id === instance.assetId);
-                const entryIndex = visibleLayerEntries.findIndex((entry) => entry.id === instance.id);
-                return (
-                  <LayerRow key={instance.id} $selected={selection.kind === 'instance' && selection.ids.includes(instance.id)} onClick={(event) => selectLayerIds('instance', [instance.id], entryIndex, event)} onContextMenu={(event) => openLayerContextMenu('instance', instance.id, event)} onDoubleClick={() => onCenterLayer({ kind: 'instance', id: instance.id })}>
-                    <span>{asset?.name ?? 'Instance'}</span>
-                    <LayerMeta>{Math.round(instance.position.x)}, {Math.round(instance.position.y)}</LayerMeta>
+          <TreeSection>
+            <TreeSectionHeader>
+              <TreeSectionTitle>Слои</TreeSectionTitle>
+              <SectionHeadMeta>{visibleLayerEntries.length}</SectionHeadMeta>
+            </TreeSectionHeader>
+            <TreePanelBody>
+            {/* If an editor tab is active and it provided an asset id, show component-local layers */}
+            {activeEditorTabMode && activeEditorDraft ? (
+              <LayerTree>
+                {activeEditorDraft.map((p: PortDraft) => (
+                  <LayerRow key={p.id} $selected={false} onClick={() => {}} onContextMenu={(event) => setContextMenu({ kind: 'layer', id: p.id, layerKind: 'asset', x: event.clientX, y: event.clientY })}>
+                    <TreeLeading $depth={0}>
+                      <TreeSpacer />
+                      <TreeRowMain>
+                        <TreeTypeIcon src={pinIcon} label="Point" />
+                        <TreeTitle>{p.label ?? p.id}</TreeTitle>
+                      </TreeRowMain>
+                    </TreeLeading>
+                    <LayerMeta>{Math.round(p.x)}, {Math.round(p.y)}</LayerMeta>
                   </LayerRow>
-                );
-              })}
-              {layerTree.rootWires.map((wire) => (
-                (() => {
-                  const entryIndex = visibleLayerEntries.findIndex((entry) => entry.id === wire.id);
+                ))}
+                {activeEditorDraft.length === 0 && <LayerEmptyState>Точек нет</LayerEmptyState>}
+                {(activeEditorWireDraft ?? []).map((wire) => (
+                  <LayerRow key={wire.id} $selected={activeEditorSelectedWireId === wire.id} onClick={() => onSelectEditorWire?.(wire.id)}>
+                    <TreeLeading $depth={0}>
+                      <TreeSpacer />
+                      <TreeRowMain>
+                        <TreeTypeIcon src={curveIcon} label="Wire" />
+                        <TreeTitle>{wire.label.trim() || 'Провод компонента'}</TreeTitle>
+                      </TreeRowMain>
+                    </TreeLeading>
+                    <LayerMeta>{wire.colorMode === 'dual' ? '2 цвета' : '1 цвет'}</LayerMeta>
+                  </LayerRow>
+                ))}
+                {(activeEditorWireDraft ?? []).length === 0 && <LayerEmptyState>Проводов нет</LayerEmptyState>}
+              </LayerTree>
+            ) : editorAsset ? (
+              <LayerTree>
+                {editorAsset.points.map((p) => (
+                  <LayerRow key={p.id} $selected={false} onClick={() => setSelection({ kind: 'asset', ids: [editorAsset.id] })} onContextMenu={(event) => openAssetContextMenu(editorAsset.id, event)}>
+                    <TreeLeading $depth={0}>
+                      <TreeSpacer />
+                      <TreeRowMain>
+                        <TreeTypeIcon src={pinIcon} label="Point" />
+                        <TreeTitle>{p.label ?? p.id}</TreeTitle>
+                      </TreeRowMain>
+                    </TreeLeading>
+                    <LayerMeta>{Math.round(p.position.x)}, {Math.round(p.position.y)}</LayerMeta>
+                  </LayerRow>
+                ))}
+                {editorAsset.points.length === 0 && <LayerEmptyState>Точек нет</LayerEmptyState>}
+              </LayerTree>
+            ) : (
+              <LayerTree>
+                {layerTree.roots.map((node) => renderLayerNode(node, 0, { value: 0 }))}
+                {layerTree.rootInstances.map((instance) => {
+                  const asset = schema.assets.find((item) => item.id === instance.assetId);
+                  const entryIndex = visibleLayerEntries.findIndex((entry) => entry.id === instance.id);
                   return (
-                    <LayerRow key={wire.id} $selected={selection.kind === 'wire' && selection.ids.includes(wire.id)} onClick={(event) => selectLayerIds('wire', [wire.id], entryIndex, event)} onContextMenu={(event) => openLayerContextMenu('wire', wire.id, event)} onDoubleClick={() => onCenterLayer({ kind: 'wire', id: wire.id })}>
-                      <span>{formatWireTitle(wire, getWireLengthCentimeters(schema, wire))}</span>
-                      <LayerMeta>{Math.round(getWireLengthCentimeters(schema, wire))} см</LayerMeta>
+                    <LayerRow key={instance.id} $selected={selection.kind === 'instance' && selection.ids.includes(instance.id)} onClick={(event) => selectLayerIds('instance', [instance.id], entryIndex, event)} onContextMenu={(event) => openLayerContextMenu('instance', instance.id, event)} onDoubleClick={() => onCenterLayer({ kind: 'instance', id: instance.id })}>
+                      <TreeLeading $depth={0}>
+                        <TreeSpacer />
+                        <TreeRowMain>
+                          <TreeTypeIcon src={stackIcon} label="Instance" />
+                          <TreeTitle>{asset?.name ?? 'Instance'}</TreeTitle>
+                        </TreeRowMain>
+                      </TreeLeading>
+                      <LayerMeta>{Math.round(instance.position.x)}, {Math.round(instance.position.y)}</LayerMeta>
                     </LayerRow>
                   );
-                })()
-              ))}
-            </LayerTree>
-          </Section>
+                })}
+                {layerTree.rootWires.map((wire) => (
+                  (() => {
+                    const entryIndex = visibleLayerEntries.findIndex((entry) => entry.id === wire.id);
+                    return (
+                      <LayerRow key={wire.id} $selected={selection.kind === 'wire' && selection.ids.includes(wire.id)} onClick={(event) => selectLayerIds('wire', [wire.id], entryIndex, event)} onContextMenu={(event) => openLayerContextMenu('wire', wire.id, event)} onDoubleClick={() => onCenterLayer({ kind: 'wire', id: wire.id })}>
+                        <TreeLeading $depth={0}>
+                          <TreeSpacer />
+                          <TreeRowMain>
+                            <TreeTypeIcon src={curveIcon} label="Wire" />
+                            <TreeTitle>{formatWireTitle(wire, getWireLengthCentimeters(schema, wire))}</TreeTitle>
+                          </TreeRowMain>
+                        </TreeLeading>
+                        <LayerMeta>{Math.round(getWireLengthCentimeters(schema, wire))} см</LayerMeta>
+                      </LayerRow>
+                    );
+                  })()
+                ))}
+              </LayerTree>
+            )}
+            </TreePanelBody>
+          </TreeSection>
         )}
 
         {activeTab === 'assets' && (
-          <Section>
-            <SectionHeader>
-              <SectionTitle>Assets</SectionTitle>
-              <SmallButton type="button" title="New asset" aria-label="New asset" onClick={onCreateAsset}>
-                <SmallButtonIcon src={plusIcon} label="New asset" />
-              </SmallButton>
-            </SectionHeader>
-            <GroupSection>
-              <GroupHeaderButton type="button" onClick={() => toggleAssetGroupCollapsed('base')}>
-                <GroupHeader>
-                  <GroupTitle style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    <LayerCaret $collapsed={collapsedAssetGroups.base}>▾</LayerCaret>
-                    Базовые
-                  </GroupTitle>
-                  <GroupCount>{groupedAssets.base.length}</GroupCount>
-                </GroupHeader>
-              </GroupHeaderButton>
-              {!collapsedAssetGroups.base && (
-                <CardList>
-                {groupedAssets.base.map((asset) => (
-                  <AssetCard
-                    key={asset.id}
-                    draggable
-                    role="button"
-                    tabIndex={0}
-                    $selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
-                    onClick={() => setSelection({ kind: 'asset', ids: [asset.id] })}
-                    onContextMenu={(event) => openAssetContextMenu(asset.id, event)}
-                    onDragStart={(event) => { event.dataTransfer.setData('application/x-wirecad-asset', asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
-                    onDoubleClick={() => { if (asset.kind === 'blueprint' || asset.type === 'blueprint') { onOpenBlueprint(asset.id); } }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        setSelection({ kind: 'asset', ids: [asset.id] });
-                      }
-                    }}
-                  >
-                    <AssetHeader>
-                      <AssetName>{asset.name}</AssetName>
-                      <AssetMeta>{(asset.group ?? (asset.kind ?? 'custom')).toString().toUpperCase()} · {asset.points.length} контактов</AssetMeta>
-                    </AssetHeader>
-                  </AssetCard>
-                ))}
-                </CardList>
-              )}
-            </GroupSection>
-
-            <GroupSection>
-              <GroupHeaderButton type="button" onClick={() => toggleAssetGroupCollapsed('custom')}>
-                <GroupHeader>
-                  <GroupTitle style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    <LayerCaret $collapsed={collapsedAssetGroups.custom}>▾</LayerCaret>
-                    Пользовательские
-                  </GroupTitle>
-                  <GroupCount>{groupedAssets.custom.length}</GroupCount>
-                </GroupHeader>
-              </GroupHeaderButton>
-              {!collapsedAssetGroups.custom && (
-                <CardList>
-                {groupedAssets.custom.map((asset) => (
-                  <AssetCard
-                    key={asset.id}
-                    draggable
-                    role="button"
-                    tabIndex={0}
-                    $selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
-                    onClick={() => setSelection({ kind: 'asset', ids: [asset.id] })}
-                    onContextMenu={(event) => openAssetContextMenu(asset.id, event)}
-                    onDragStart={(event) => { event.dataTransfer.setData('application/x-wirecad-asset', asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
-                    onDoubleClick={() => onEditAsset(asset.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        setSelection({ kind: 'asset', ids: [asset.id] });
-                      }
-                    }}
-                  >
-                    <SmallButton
-                      type="button"
-                      title="Edit asset"
-                      aria-label="Edit asset"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onEditAsset(asset.id);
+          <TreeSection>
+            <TreeSectionHeader>
+              <TreeSectionTitle>Assets</TreeSectionTitle>
+              <SectionHeadMeta>{assets.length}</SectionHeadMeta>
+            </TreeSectionHeader>
+            <TreePanelBody>
+              <LayerTree>
+                <LayerGroup>
+                  <GroupHeaderButton type="button" onClick={() => toggleAssetGroupCollapsed('base')}>
+                    <LayerGroupToggle $selected={false}>
+                      <TreeLeading $depth={0}>
+                        <TreeToggleButton type="button" aria-label={collapsedAssetGroups.base ? 'Развернуть группу' : 'Свернуть группу'} onClick={(event) => { event.preventDefault(); event.stopPropagation(); toggleAssetGroupCollapsed('base'); }}>
+                          <LayerCaret $collapsed={collapsedAssetGroups.base}>▾</LayerCaret>
+                        </TreeToggleButton>
+                        <TreeRowMain>
+                          <TreeTypeIcon src={folderIcon} label="Базовые ассеты" />
+                          <TreeTitle>Базовые</TreeTitle>
+                        </TreeRowMain>
+                      </TreeLeading>
+                      <LayerMeta>{groupedAssets.base.length}</LayerMeta>
+                    </LayerGroupToggle>
+                  </GroupHeaderButton>
+                  {!collapsedAssetGroups.base && groupedAssets.base.map((asset) => (
+                    <LayerRow
+                      key={asset.id}
+                      data-selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
+                      draggable
+                      role="button"
+                      tabIndex={0}
+                      $selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
+                      onClick={() => setSelection({ kind: 'asset', ids: [asset.id] })}
+                      onContextMenu={(event: MouseEvent<HTMLElement>) => openAssetContextMenu(asset.id, event)}
+                      onDragStart={(event) => { event.dataTransfer.setData('application/x-wirecad-asset', asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
+                      onDoubleClick={() => { if (asset.kind === 'blueprint' || asset.type === 'blueprint') { onOpenBlueprint(asset.id); } }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setSelection({ kind: 'asset', ids: [asset.id] });
+                        }
                       }}
-                      style={{ position: 'absolute', top: 8, right: 8 }}
                     >
-                      <SmallButtonIcon src={editIcon} label="Edit asset" />
-                    </SmallButton>
-                    <AssetHeader>
-                      <AssetName>{asset.name}</AssetName>
-                      <AssetMeta>{(asset.group ?? (asset.kind ?? 'custom')).toString().toUpperCase()} · {asset.points.length} контактов</AssetMeta>
-                    </AssetHeader>
-                  </AssetCard>
-                ))}
-                </CardList>
-              )}
-            </GroupSection>
+                      <TreeLeading $depth={1}>
+                        <TreeSpacer />
+                        <TreeRowMain>
+                          <TreeTypeIcon src={stackIcon} label="Asset" />
+                          <TreeTitle>{asset.name}</TreeTitle>
+                        </TreeRowMain>
+                      </TreeLeading>
+                      <LayerMeta>{asset.points.length} контактов</LayerMeta>
+                    </LayerRow>
+                  ))}
+                </LayerGroup>
 
-            <GroupSection>
-              <GroupHeaderButton type="button" onClick={() => toggleAssetGroupCollapsed('blueprint')}>
-                <GroupHeader>
-                  <GroupTitle style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    <LayerCaret $collapsed={collapsedAssetGroups.blueprint}>▾</LayerCaret>
-                    Чертежи
-                  </GroupTitle>
-                  <GroupCount>{groupedAssets.blueprint.length}</GroupCount>
-                </GroupHeader>
-              </GroupHeaderButton>
-              {!collapsedAssetGroups.blueprint && (
-                <CardList>
-                {groupedAssets.blueprint.map((asset) => (
-                  <AssetCard
-                    key={asset.id}
-                    draggable
-                    role="button"
-                    tabIndex={0}
-                    $selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
-                    onClick={() => setSelection({ kind: 'asset', ids: [asset.id] })}
-                    onContextMenu={(event) => openAssetContextMenu(asset.id, event)}
-                    onDragStart={(event) => { event.dataTransfer.setData('application/x-wirecad-asset', asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
-                    onDoubleClick={() => { if (asset.kind === 'blueprint' || asset.type === 'blueprint') { onOpenBlueprint(asset.id); } }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        setSelection({ kind: 'asset', ids: [asset.id] });
-                      }
-                    }}
-                  >
-                    <AssetHeader>
-                      <AssetName>{asset.name}</AssetName>
-                      <AssetMeta>{(asset.group ?? (asset.kind ?? 'custom')).toString().toUpperCase()} · {asset.points.length} контактов</AssetMeta>
-                    </AssetHeader>
-                  </AssetCard>
-                ))}
-                </CardList>
-              )}
-            </GroupSection>
-          </Section>
+                <LayerGroup>
+                  <GroupHeaderButton type="button" onClick={() => toggleAssetGroupCollapsed('custom')}>
+                    <LayerGroupToggle $selected={false}>
+                      <TreeLeading $depth={0}>
+                        <TreeToggleButton type="button" aria-label={collapsedAssetGroups.custom ? 'Развернуть группу' : 'Свернуть группу'} onClick={(event) => { event.preventDefault(); event.stopPropagation(); toggleAssetGroupCollapsed('custom'); }}>
+                          <LayerCaret $collapsed={collapsedAssetGroups.custom}>▾</LayerCaret>
+                        </TreeToggleButton>
+                        <TreeRowMain>
+                          <TreeTypeIcon src={folderIcon} label="Пользовательские ассеты" />
+                          <TreeTitle>Пользовательские</TreeTitle>
+                        </TreeRowMain>
+                      </TreeLeading>
+                      <LayerMeta>{groupedAssets.custom.length}</LayerMeta>
+                      <CreateCustomButton
+                        type="button"
+                        title="Создать пользовательский компонент"
+                        aria-label="Создать пользовательский компонент"
+                        onClick={(event) => { event.preventDefault(); event.stopPropagation(); onCreateAsset?.({ kind: 'custom' }); }}
+                      >+</CreateCustomButton>
+                    </LayerGroupToggle>
+                  </GroupHeaderButton>
+                  {!collapsedAssetGroups.custom && groupedAssets.custom.map((asset) => (
+                    <LayerRow
+                      key={asset.id}
+                      data-selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
+                      draggable
+                      role="button"
+                      tabIndex={0}
+                      $selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
+                      onClick={() => setSelection({ kind: 'asset', ids: [asset.id] })}
+                      onContextMenu={(event: MouseEvent<HTMLElement>) => openAssetContextMenu(asset.id, event)}
+                      onDragStart={(event) => { event.dataTransfer.setData('application/x-wirecad-asset', asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
+                      onDoubleClick={() => onEditAsset?.(asset.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setSelection({ kind: 'asset', ids: [asset.id] });
+                        }
+                      }}
+                    >
+                      <TreeLeading $depth={1}>
+                        <TreeSpacer />
+                        <TreeRowMain>
+                          <TreeTypeIcon src={stackIcon} label="Asset" />
+                          <TreeTitle>{asset.name}</TreeTitle>
+                        </TreeRowMain>
+                      </TreeLeading>
+                      <TreeMetaColumn>
+                        <LayerMeta>{asset.points.length} контактов</LayerMeta>
+                        <AssetEditButton
+                          type="button"
+                          title="Редактировать ассет"
+                          aria-label="Редактировать ассет"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onEditAsset?.(asset.id);
+                          }}
+                        >
+                          <SmallButtonIcon src={editIcon} label="Редактировать ассет" />
+                        </AssetEditButton>
+                      </TreeMetaColumn>
+                    </LayerRow>
+                  ))}
+                </LayerGroup>
+
+                <LayerGroup>
+                  <GroupHeaderButton type="button" onClick={() => toggleAssetGroupCollapsed('blueprint')}>
+                    <LayerGroupToggle $selected={false}>
+                      <TreeLeading $depth={0}>
+                        <TreeToggleButton type="button" aria-label={collapsedAssetGroups.blueprint ? 'Развернуть группу' : 'Свернуть группу'} onClick={(event) => { event.preventDefault(); event.stopPropagation(); toggleAssetGroupCollapsed('blueprint'); }}>
+                          <LayerCaret $collapsed={collapsedAssetGroups.blueprint}>▾</LayerCaret>
+                        </TreeToggleButton>
+                        <TreeRowMain>
+                          <TreeTypeIcon src={folderIcon} label="Ассеты чертежей" />
+                          <TreeTitle>Чертежи</TreeTitle>
+                        </TreeRowMain>
+                      </TreeLeading>
+                      <LayerMeta>{groupedAssets.blueprint.length}</LayerMeta>
+                    </LayerGroupToggle>
+                  </GroupHeaderButton>
+                  {!collapsedAssetGroups.blueprint && groupedAssets.blueprint.map((asset) => (
+                    <LayerRow
+                      key={asset.id}
+                      data-selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
+                      draggable
+                      role="button"
+                      tabIndex={0}
+                      $selected={selection.kind === 'asset' && selection.ids.includes(asset.id)}
+                      onClick={() => setSelection({ kind: 'asset', ids: [asset.id] })}
+                      onContextMenu={(event: MouseEvent<HTMLElement>) => openAssetContextMenu(asset.id, event)}
+                      onDragStart={(event) => { event.dataTransfer.setData('application/x-wirecad-asset', asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
+                      onDoubleClick={() => { if (asset.kind === 'blueprint' || asset.type === 'blueprint') { onOpenBlueprint(asset.id); } }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setSelection({ kind: 'asset', ids: [asset.id] });
+                        }
+                      }}
+                    >
+                      <TreeLeading $depth={1}>
+                        <TreeSpacer />
+                        <TreeRowMain>
+                          <TreeTypeIcon src={stackIcon} label="Blueprint asset" />
+                          <TreeTitle>{asset.name}</TreeTitle>
+                        </TreeRowMain>
+                      </TreeLeading>
+                      <LayerMeta>{asset.points.length} контактов</LayerMeta>
+                    </LayerRow>
+                  ))}
+                </LayerGroup>
+              </LayerTree>
+            </TreePanelBody>
+          </TreeSection>
         )}
       </SidebarBody>
       {contextMenu && (
         <ContextMenu style={{ left: contextMenu.x, top: contextMenu.y }} onMouseDown={(event) => event.stopPropagation()}>
           {contextMenu.kind === 'asset' && (
             <>
-              <ContextMenuButton type="button" onClick={() => { useAppStore.getState().setSelection({ kind: 'asset', ids: [contextMenu.id] }); onEditAsset(contextMenu.id); setContextMenu(null); }}>
+              <ContextMenuButton type="button" onClick={() => { useAppStore.getState().setSelection({ kind: 'asset', ids: [contextMenu.id] }); onEditAsset?.(contextMenu.id); setContextMenu(null); }}>
                 <ContextMenuButtonLeft><ContextMenuButtonIcon src={editIcon} label="Редактировать" /><span>Редактировать</span></ContextMenuButtonLeft>
               </ContextMenuButton>
               <ContextMenuButton type="button" onClick={() => { useAppStore.getState().setSelection({ kind: 'asset', ids: [contextMenu.id] }); useAppStore.getState().duplicateSelected(); setContextMenu(null); }}>

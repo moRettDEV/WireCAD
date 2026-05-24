@@ -1,21 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactElement } from 'react';
 import styled from 'styled-components';
 import { AssetsPanel } from './AssetsPanel';
+import CustomComponentEditor from './CustomComponentEditor';
+import { assetToPortDrafts, assetToPortWireDrafts, createGeneratedPortDrafts, type PortDraft, type PortWireDraft } from './customComponentEditor/utils';
 import { CanvasView } from './CanvasView';
 import { PropertiesPanel } from './PropertiesPanel';
 import { Toolbar } from './Toolbar';
 import { Icon } from './Icon';
 import { CanvasEngine } from '../engine/canvasEngine';
 import { useAppStore } from '../state/appStore';
-import { findClosestPointHit, hitTestPoint, hitTestInstance } from '../engine/canvasHitTest';
+import { findClosestPointHit, hitTestPoint, hitTestInstance, hitTestInteractiveArea } from '../engine/canvasHitTest';
+import { FUSE_RATINGS } from '../domain/fuseRatings';
 import type { Bounds, XY } from '../shared/math';
 import { exportSchemaToJson } from '../engine/canvasExport';
 import { buildGuidedWirePath, findClosestWirePoint, findClosestWireSegment, getWireMidpoint, insertWirePoint, resolvePointPosition, resolveWirePoints } from '../shared/wireGeometry';
 import { snapPoint } from '../shared/math';
 import type { SectionHandle } from '../domain/types';
-import { CustomComponentModal, assetToCustomComponentDraft, createEmptyDraft, serializeCustomComponentDraft, type CustomComponentDraft } from './CustomComponentModal';
+// Custom component modal removed
 import copyIcon from './icons/20px/outline/facilities/copy-20.svg';
+import houseIcon from './icons/20px/outline/facilities/House.svg';
+import fileIcon from './icons/20px/outline/facilities/file-20.svg';
 import trashIcon from './icons/20px/outline/facilities/trash-20.svg';
+import closeIcon from './icons/20px/outline/facilities/xmark-20.svg';
+import plusIcon from './icons/20px/outline/edit/plus-20.svg';
 
 interface ViewportProps {
   $isPanning: boolean;
@@ -34,7 +41,7 @@ const Shell = styled.div`
 const Workspace = styled.div`
   flex: 1;
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr) 320px;
+  grid-template-columns: 300px minmax(0, 1fr) 320px;
   min-height: 0;
   overflow: hidden;
 `;
@@ -123,7 +130,173 @@ const HiddenInput = styled.input`
   display: none;
 `;
 
+const TopTabsBar = styled.div`
+  display: flex;
+  align-items: stretch;
+  min-height: 42px;
+  border-bottom: 1px solid rgba(8, 10, 14, 0.65);
+  background: linear-gradient(180deg, #454965 0%, #3c405a 100%);
+  overflow: hidden;
+`;
+
+const TopTabsSide = styled.div`
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+`;
+
+const TopTabsScroller = styled.div`
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+`;
+
+const TopChromeButton = styled.button<{ $active?: boolean }>`
+  width: 52px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: ${({ $active }) => ($active ? 'rgba(17, 19, 24, 0.34)' : 'transparent')};
+  color: ${({ $active }) => ($active ? '#ffffff' : 'rgba(245, 247, 255, 0.86)')};
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+
+  &:hover {
+    color: #ffffff;
+    background: ${({ $active }) => ($active ? 'rgba(17, 19, 24, 0.42)' : 'rgba(255, 255, 255, 0.06)')};
+  }
+`;
+
+const TopTabButton = styled.button<{ $active?: boolean }>`
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 280px;
+  min-height: 42px;
+  border: 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: ${({ $active }) => ($active ? 'linear-gradient(180deg, #2a2d36 0%, #20232b 100%)' : 'transparent')};
+  color: ${({ $active }) => ($active ? '#ffffff' : 'rgba(245, 247, 255, 0.86)')};
+  padding: 0 16px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 1px;
+    background: ${({ $active }) => ($active ? 'rgba(255, 255, 255, 0.1)' : 'transparent')};
+  }
+
+  &:hover {
+    color: #ffffff;
+    background: ${({ $active }) => ($active ? 'linear-gradient(180deg, #2c2f39 0%, #21242d 100%)' : 'rgba(255, 255, 255, 0.06)')};
+  }
+`;
+
+const TopTabIcon = styled.span`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  opacity: 0.92;
+`;
+
+const TopTabTitle = styled.span`
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+`;
+
+const TopTabDirtyDot = styled.span`
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
+  flex: 0 0 auto;
+`;
+
+const TopTabCloseButton = styled.button`
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.74;
+  cursor: pointer;
+  transition: background 140ms ease, opacity 140ms ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.08);
+    opacity: 1;
+  }
+`;
+
 const sectionHandleTolerance = 8;
+
+/** Позиционированное выпадающее меню для выбора номинала предохранителя */
+const FuseDropdownMenu = styled.div`
+  position: fixed;
+  z-index: 300;
+  background: #1e1e1e;
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 8px;
+  padding: 4px;
+  min-width: 130px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+`;
+
+const FuseDropdownItem = styled.button<{ $active?: boolean }>`
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 5px;
+  background: ${({ $active }) => ($active ? 'rgba(255,255,255,0.1)' : 'transparent')};
+  color: #ffffff;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s;
+  &:hover {
+    background: rgba(255,255,255,0.12);
+  }
+`;
+
+const FuseRatingDot = styled.span<{ $color: string }>`
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: ${({ $color }) => $color};
+  flex-shrink: 0;
+`;
 const MAX_ZOOM = 10;
 
 interface WireEditState {
@@ -189,6 +362,14 @@ interface WheelLikeEvent {
   preventDefault: () => void;
 }
 
+const arePortDraftsEqual = (left: PortDraft[] | undefined, right: PortDraft[] | undefined): boolean => (
+  JSON.stringify(left ?? []) === JSON.stringify(right ?? [])
+);
+
+const arePortWireDraftsEqual = (left: PortWireDraft[] | undefined, right: PortWireDraft[] | undefined): boolean => (
+  JSON.stringify(left ?? []) === JSON.stringify(right ?? [])
+);
+
 export const App = (): ReactElement => {
   const engineRef = useRef<CanvasEngine | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
@@ -203,8 +384,53 @@ export const App = (): ReactElement => {
   const [activeBlueprintId, setActiveBlueprintId] = useState<string | null>(null);
   const [canvasContextMenu, setCanvasContextMenu] = useState<CanvasContextMenuState | null>(null);
   const canvasContextMenuRef = useRef<HTMLDivElement | null>(null);
-  const [customComponentEditor, setCustomComponentEditor] = useState<{ mode: 'create' | 'edit'; assetId: string | null; draft: CustomComponentDraft } | null>(null);
+  // custom component editor tabs
   const [isMobileViewport, setIsMobileViewport] = useState(false);
+  type EditorTab = {
+    tabId: string;
+    mode: 'create' | 'edit';
+    assetId?: string | null;
+    title: string;
+    initialKind?: string | null;
+    name?: string;
+    color?: string;
+    useDefaultHeaderColor?: boolean;
+    pinCount?: number;
+    description?: string;
+    width?: number;
+    height?: number;
+  };
+  const [editorTabs, setEditorTabs] = useState<EditorTab[]>([]);
+  // top-level tabs: 'board' plus any editor tabs
+  const [activeTopTabId, setActiveTopTabId] = useState<string>('board');
+  // drafts for editor tabs (tabId -> ports)
+  const [editorDrafts, setEditorDrafts] = useState<Record<string, PortDraft[]>>({});
+  // wire drafts for editor tabs (tabId -> inner pin connections)
+  const [editorWireDrafts, setEditorWireDrafts] = useState<Record<string, PortWireDraft[]>>({});
+  const [editorSelectedWireIdByTab, setEditorSelectedWireIdByTab] = useState<Record<string, string | null>>({});
+  // unsaved markers by tab id
+  const [editorDirtyTabs, setEditorDirtyTabs] = useState<Record<string, boolean>>({});
+  type EditorSnapshot = {
+    meta: {
+      name: string;
+      color: string;
+      useDefaultHeaderColor: boolean;
+      pinCount: number;
+      description: string;
+      width: number;
+      height: number;
+    };
+    draft: PortDraft[];
+    wireDraft: PortWireDraft[];
+  };
+  const editorTabsRef = useRef<EditorTab[]>([]);
+  const editorDraftsRef = useRef<Record<string, PortDraft[]>>({});
+  const editorWireDraftsRef = useRef<Record<string, PortWireDraft[]>>({});
+  const editorBaselinesRef = useRef<Record<string, EditorSnapshot>>({});
+  const editorHistoryRef = useRef<Record<string, { undo: EditorSnapshot[]; redo: EditorSnapshot[] }>>({});
+  const applyingEditorHistoryRef = useRef(false);
+  /** Храним колбэк сохранения редактора, чтобы правая панель могла его вызвать */
+  const saveEditorRef = useRef<(() => void) | null>(null);
 
   const schema = useAppStore((state) => state.schema);
   const canvas = useAppStore((state) => state.canvas);
@@ -218,6 +444,229 @@ export const App = (): ReactElement => {
   const clearSelection = useAppStore((state) => state.clearSelection);
   const setInteraction = useAppStore((state) => state.setInteraction);
   const resetInteraction = useAppStore((state) => state.resetInteraction);
+
+  useEffect(() => {
+    editorTabsRef.current = editorTabs;
+  }, [editorTabs]);
+
+  useEffect(() => {
+    editorDraftsRef.current = editorDrafts;
+  }, [editorDrafts]);
+
+  useEffect(() => {
+    editorWireDraftsRef.current = editorWireDrafts;
+  }, [editorWireDrafts]);
+
+  const getEditorSnapshot = useCallback((tabId: string, overrides?: {
+    tab?: EditorTab;
+    draft?: PortDraft[];
+    wireDraft?: PortWireDraft[];
+  }): EditorSnapshot | null => {
+    const tab = overrides?.tab ?? editorTabsRef.current.find((item) => item.tabId === tabId);
+    if (!tab) {
+      return null;
+    }
+
+    return {
+      meta: {
+        name: tab.name ?? tab.title,
+        color: tab.color ?? '#5b8cff',
+        useDefaultHeaderColor: Boolean(tab.useDefaultHeaderColor),
+        pinCount: Math.max(1, tab.pinCount ?? 4),
+        description: tab.description ?? '',
+        width: Math.max(120, tab.width ?? 193),
+        height: Math.max(80, tab.height ?? 100),
+      },
+      draft: overrides?.draft ?? editorDraftsRef.current[tabId] ?? [],
+      wireDraft: overrides?.wireDraft ?? editorWireDraftsRef.current[tabId] ?? [],
+    };
+  }, []);
+
+  const areEditorSnapshotsEqual = useCallback((left: EditorSnapshot | null, right: EditorSnapshot | null): boolean => {
+    if (!left || !right) {
+      return false;
+    }
+
+    return left.meta.name === right.meta.name
+      && left.meta.color === right.meta.color
+      && left.meta.useDefaultHeaderColor === right.meta.useDefaultHeaderColor
+      && left.meta.pinCount === right.meta.pinCount
+      && left.meta.description === right.meta.description
+      && left.meta.width === right.meta.width
+      && left.meta.height === right.meta.height
+      && arePortDraftsEqual(left.draft, right.draft)
+      && arePortWireDraftsEqual(left.wireDraft, right.wireDraft);
+  }, []);
+
+  const updateEditorDirtyBySnapshot = useCallback((tabId: string, snapshot: EditorSnapshot): void => {
+    const baseline = editorBaselinesRef.current[tabId] ?? null;
+    const isDirty = baseline ? !areEditorSnapshotsEqual(snapshot, baseline) : false;
+    setEditorDirtyTabs((dirtyMap) => (
+      dirtyMap[tabId] === isDirty ? dirtyMap : { ...dirtyMap, [tabId]: isDirty }
+    ));
+  }, [areEditorSnapshotsEqual]);
+
+  const pushEditorUndoSnapshot = useCallback((tabId: string, snapshot: EditorSnapshot): void => {
+    const history = editorHistoryRef.current[tabId] ?? { undo: [], redo: [] };
+    history.undo.push(snapshot);
+    if (history.undo.length > 120) {
+      history.undo.shift();
+    }
+    history.redo = [];
+    editorHistoryRef.current[tabId] = history;
+  }, []);
+
+  const applyEditorSnapshot = useCallback((tabId: string, snapshot: EditorSnapshot): void => {
+    applyingEditorHistoryRef.current = true;
+    setEditorTabs((tabs) => tabs.map((item) => {
+      if (item.tabId !== tabId) {
+        return item;
+      }
+
+      return {
+        ...item,
+        title: snapshot.meta.name,
+        name: snapshot.meta.name,
+        color: snapshot.meta.color,
+        useDefaultHeaderColor: snapshot.meta.useDefaultHeaderColor,
+        pinCount: snapshot.meta.pinCount,
+        description: snapshot.meta.description,
+        width: snapshot.meta.width,
+        height: snapshot.meta.height,
+      };
+    }));
+    setEditorDrafts((map) => ({ ...map, [tabId]: snapshot.draft }));
+    setEditorWireDrafts((map) => ({ ...map, [tabId]: snapshot.wireDraft }));
+    updateEditorDirtyBySnapshot(tabId, snapshot);
+    window.setTimeout(() => {
+      applyingEditorHistoryRef.current = false;
+    }, 0);
+  }, [updateEditorDirtyBySnapshot]);
+
+  const applyEditorMetaChange = useCallback((tabId: string, meta: { name?: string; color?: string; useDefaultHeaderColor?: boolean; pinCount?: number; description?: string; width?: number; height?: number }): void => {
+    if (applyingEditorHistoryRef.current) {
+      return;
+    }
+
+    const currentSnapshot = getEditorSnapshot(tabId);
+    if (!currentSnapshot) {
+      return;
+    }
+
+    const nextSnapshot: EditorSnapshot = {
+      ...currentSnapshot,
+      meta: {
+        name: meta.name ?? currentSnapshot.meta.name,
+        color: meta.color ?? currentSnapshot.meta.color,
+        useDefaultHeaderColor: meta.useDefaultHeaderColor ?? currentSnapshot.meta.useDefaultHeaderColor,
+        pinCount: meta.pinCount ?? currentSnapshot.meta.pinCount,
+        description: meta.description ?? currentSnapshot.meta.description,
+        width: meta.width ?? currentSnapshot.meta.width,
+        height: meta.height ?? currentSnapshot.meta.height,
+      },
+    };
+
+    if (areEditorSnapshotsEqual(currentSnapshot, nextSnapshot)) {
+      return;
+    }
+
+    pushEditorUndoSnapshot(tabId, currentSnapshot);
+    setEditorTabs((tabs) => tabs.map((item) => {
+      if (item.tabId !== tabId) {
+        return item;
+      }
+
+      return {
+        ...item,
+        title: nextSnapshot.meta.name,
+        name: nextSnapshot.meta.name,
+        color: nextSnapshot.meta.color,
+        useDefaultHeaderColor: nextSnapshot.meta.useDefaultHeaderColor,
+        pinCount: nextSnapshot.meta.pinCount,
+        description: nextSnapshot.meta.description,
+        width: nextSnapshot.meta.width,
+        height: nextSnapshot.meta.height,
+      };
+    }));
+    updateEditorDirtyBySnapshot(tabId, nextSnapshot);
+  }, [areEditorSnapshotsEqual, getEditorSnapshot, pushEditorUndoSnapshot, updateEditorDirtyBySnapshot]);
+
+  const applyEditorDraftChange = useCallback((tabId: string, draft: PortDraft[]): void => {
+    if (applyingEditorHistoryRef.current) {
+      return;
+    }
+
+    const currentSnapshot = getEditorSnapshot(tabId);
+    if (!currentSnapshot) {
+      return;
+    }
+
+    const nextSnapshot: EditorSnapshot = { ...currentSnapshot, draft };
+    if (areEditorSnapshotsEqual(currentSnapshot, nextSnapshot)) {
+      return;
+    }
+
+    pushEditorUndoSnapshot(tabId, currentSnapshot);
+    setEditorDrafts((map) => ({ ...map, [tabId]: draft }));
+    updateEditorDirtyBySnapshot(tabId, nextSnapshot);
+  }, [areEditorSnapshotsEqual, getEditorSnapshot, pushEditorUndoSnapshot, updateEditorDirtyBySnapshot]);
+
+  const applyEditorWireDraftChange = useCallback((tabId: string, wireDraft: PortWireDraft[]): void => {
+    if (applyingEditorHistoryRef.current) {
+      return;
+    }
+
+    const currentSnapshot = getEditorSnapshot(tabId);
+    if (!currentSnapshot) {
+      return;
+    }
+
+    const nextSnapshot: EditorSnapshot = { ...currentSnapshot, wireDraft };
+    if (areEditorSnapshotsEqual(currentSnapshot, nextSnapshot)) {
+      return;
+    }
+
+    pushEditorUndoSnapshot(tabId, currentSnapshot);
+    setEditorWireDrafts((map) => ({ ...map, [tabId]: wireDraft }));
+    updateEditorDirtyBySnapshot(tabId, nextSnapshot);
+  }, [areEditorSnapshotsEqual, getEditorSnapshot, pushEditorUndoSnapshot, updateEditorDirtyBySnapshot]);
+
+  const performEditorUndo = useCallback((tabId: string): boolean => {
+    const history = editorHistoryRef.current[tabId];
+    if (!history || history.undo.length === 0) {
+      return false;
+    }
+
+    const currentSnapshot = getEditorSnapshot(tabId);
+    const previousSnapshot = history.undo.pop() ?? null;
+    if (!currentSnapshot || !previousSnapshot) {
+      return false;
+    }
+
+    history.redo.push(currentSnapshot);
+    editorHistoryRef.current[tabId] = history;
+    applyEditorSnapshot(tabId, previousSnapshot);
+    return true;
+  }, [applyEditorSnapshot, getEditorSnapshot]);
+
+  const performEditorRedo = useCallback((tabId: string): boolean => {
+    const history = editorHistoryRef.current[tabId];
+    if (!history || history.redo.length === 0) {
+      return false;
+    }
+
+    const currentSnapshot = getEditorSnapshot(tabId);
+    const nextSnapshot = history.redo.pop() ?? null;
+    if (!currentSnapshot || !nextSnapshot) {
+      return false;
+    }
+
+    history.undo.push(currentSnapshot);
+    editorHistoryRef.current[tabId] = history;
+    applyEditorSnapshot(tabId, nextSnapshot);
+    return true;
+  }, [applyEditorSnapshot, getEditorSnapshot]);
+  
   const updateSection = useAppStore((state) => state.updateSection);
   const addAsset = useAppStore((state) => state.addAsset);
   const updateAsset = useAppStore((state) => state.updateAsset);
@@ -225,6 +674,8 @@ export const App = (): ReactElement => {
   const addSection = useAppStore((state) => state.addSection);
   const routeAllWires = useAppStore((state) => state.routeAllWires);
   const compactSchema = useAppStore((state) => state.compactSchema);
+  const toggleInstanceState = useAppStore((state) => state.toggleInstanceState);
+  const updateInstanceRating = useAppStore((state) => state.updateInstanceRating);
   const setOffset = useAppStore((state) => state.setOffset);
   const setZoom = useAppStore((state) => state.setZoom);
   const addWire = useAppStore((state) => state.addWire);
@@ -233,6 +684,9 @@ export const App = (): ReactElement => {
   const loadFromLocalStorage = useAppStore((state) => state.loadFromLocalStorage);
   const editorMode = useAppStore((state) => state.editorMode);
   const isPanning = useAppStore((state) => state.interaction.mode === 'panning');
+
+  /** Состояние выпадающего меню выбора номинала предохранителя */
+  const [fuseDropdown, setFuseDropdown] = useState<{ instanceId: string; screenX: number; screenY: number } | null>(null);
 
   const activeBlueprint = useMemo(
     () => schema.assets.find((asset) => asset.id === activeBlueprintId && (asset.kind === 'blueprint' || asset.type === 'blueprint')) ?? null,
@@ -366,37 +820,7 @@ export const App = (): ReactElement => {
     };
   }, []);
 
-  const handleCreateCustomAsset = useCallback(() => {
-    setCustomComponentEditor({ mode: 'create', assetId: null, draft: createEmptyDraft() });
-  }, []);
-
-  const handleEditCustomAsset = useCallback((assetId: string) => {
-    const asset = schema.assets.find((item) => item.id === assetId && item.kind === 'custom');
-    if (!asset) {
-      return;
-    }
-
-    setSelection({ kind: 'asset', ids: [asset.id] });
-    setCustomComponentEditor({ mode: 'edit', assetId: asset.id, draft: assetToCustomComponentDraft(asset) });
-  }, [schema.assets, setSelection]);
-
-  const handleSaveCustomComponent = useCallback((draft: CustomComponentDraft) => {
-    const serialized = serializeCustomComponentDraft(draft);
-    if (customComponentEditor?.mode === 'edit' && customComponentEditor.assetId) {
-      updateAsset(customComponentEditor.assetId, serialized.asset);
-      updateAssetPoints(customComponentEditor.assetId, serialized.points);
-      setSelection({ kind: 'asset', ids: [customComponentEditor.assetId] });
-    } else {
-      const assetId = addAsset(serialized.asset);
-      setSelection({ kind: 'asset', ids: [assetId] });
-    }
-
-    setCustomComponentEditor(null);
-  }, [addAsset, customComponentEditor, setSelection, updateAsset, updateAssetPoints]);
-
-  const handleCloseCustomComponent = useCallback(() => {
-    setCustomComponentEditor(null);
-  }, []);
+  // handlers for custom component editor removed
 
   const createSectionAtViewport = useCallback(() => {
     if (!engineRef.current) {
@@ -717,6 +1141,25 @@ export const App = (): ReactElement => {
       return;
     }
 
+    /* ── Обработка интерактивных областей (Off/On переключатель, дропдаун преда) ── */
+    if (event.button === 0 && tool === 'select') {
+      const worldPt = engineRef.current.screenToWorld({ x: event.clientX, y: event.clientY });
+      const areaHit = hitTestInteractiveArea(schema, worldPt);
+      if (areaHit) {
+        if (areaHit.kind === 'switch-on') {
+          const inst = schema.instances.find((i) => i.id === areaHit.instanceId);
+          if (!inst?.isOn) toggleInstanceState(areaHit.instanceId);
+        } else if (areaHit.kind === 'switch-off') {
+          const inst = schema.instances.find((i) => i.id === areaHit.instanceId);
+          if (inst?.isOn) toggleInstanceState(areaHit.instanceId);
+        } else if (areaHit.kind === 'fuse-dropdown') {
+          setFuseDropdown({ instanceId: areaHit.instanceId, screenX: event.clientX, screenY: event.clientY });
+        }
+        event.preventDefault();
+        return;
+      }
+    }
+
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     const point = engineRef.current.screenToWorld({ x: event.clientX, y: event.clientY });
@@ -811,8 +1254,8 @@ export const App = (): ReactElement => {
     if (tool === 'select') {
       // start moving section when clicking inside its body (not on handles)
       if (event.button === 0 && sectionHoverTarget && !sectionHoverTarget.handle) {
-        // ensure not clicking an instance inside
-        if (hit.kind !== 'instance') {
+        // ensure not clicking an instance or a wire inside — wires should take precedence over sections
+        if (hit.kind !== 'instance' && !hoverTarget && hit.kind !== 'wire') {
           useAppStore.getState().beginHistoryBatch();
           setSelection({ kind: 'section', ids: [sectionHoverTarget.sectionId] });
           sectionDragRef.current = { sectionId: sectionHoverTarget.sectionId, startBounds: sectionHoverTarget.bounds, startPoint: point };
@@ -821,8 +1264,11 @@ export const App = (): ReactElement => {
         }
       }
       if (event.button === 0 && sectionHoverTarget?.handle && sectionHoverTarget.sectionId) {
-        beginSectionResize(sectionHoverTarget.sectionId, sectionHoverTarget.handle, sectionHoverTarget.bounds, point, event.pointerId);
-        return;
+        // don't start resizing if a wire is hovered — wire interactions should win
+        if (!hoverTarget && hit.kind !== 'wire') {
+          beginSectionResize(sectionHoverTarget.sectionId, sectionHoverTarget.handle, sectionHoverTarget.bounds, point, event.pointerId);
+          return;
+        }
       }
 
       if (hit.kind === 'instance' && hit.id) {
@@ -1131,7 +1577,18 @@ export const App = (): ReactElement => {
 
     useAppStore.getState().commitHistoryBatch();
     resetInteraction();
-  }, [addSection, addWire, clearInstanceDragState, resetInteraction, schema.sections.length, setSelection]);
+  }, [
+    addSection,
+    addWire,
+    clearInstanceDragState,
+    clearSectionEdit,
+    normalizeBounds,
+    resetInteraction,
+    schema,
+    setSelection,
+    tool,
+    wireIntersectsBounds,
+  ]);
 
   const handlePointerCancel = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -1293,9 +1750,62 @@ export const App = (): ReactElement => {
     event.preventDefault();
   }, []);
 
+  // Fallback: listen on window in case some overlay blocks drop bubbling to the Center container
+  useEffect(() => {
+    const onWindowDragOver = (e: Event) => {
+      const de = e as unknown as DragEvent;
+      de.preventDefault();
+    };
+
+    const onWindowDrop = (e: Event) => {
+      try {
+        const de = e as unknown as DragEvent;
+        de.preventDefault();
+        // Only handle global drops when the main board is the active top tab.
+        if (activeTopTabId !== 'board') return;
+        if (!engineRef.current || isReadOnly) return;
+        const assetId = de.dataTransfer?.getData('application/x-wirecad-asset');
+        if (!assetId) return;
+        // debug: log drops caught at window level
+        // eslint-disable-next-line no-console
+        console.debug('[App] window drop', assetId, de.clientX, de.clientY);
+        const point = engineRef.current.screenToWorld({ x: de.clientX, y: de.clientY });
+        useAppStore.getState().addInstance(assetId, point);
+      } catch (err) {
+        // ignore
+      }
+    };
+
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('drop', onWindowDrop);
+    return () => {
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('drop', onWindowDrop);
+    };
+  }, [isReadOnly, activeTopTabId]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (isReadOnly) {
+        return;
+      }
+
+      if ((event.metaKey || event.ctrlKey) && (event.code === 'KeyZ' || event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'я')) {
+        event.preventDefault();
+        if (activeTopTabId !== 'board') {
+          if (event.shiftKey) {
+            performEditorRedo(activeTopTabId);
+          } else {
+            performEditorUndo(activeTopTabId);
+          }
+          return;
+        }
+
+        if (event.shiftKey) {
+          useAppStore.getState().redo();
+        } else {
+          useAppStore.getState().undo();
+        }
         return;
       }
 
@@ -1347,15 +1857,6 @@ export const App = (): ReactElement => {
         duplicateSelected();
       }
 
-      if ((event.metaKey || event.ctrlKey) && (event.code === 'KeyZ' || event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'я')) {
-        event.preventDefault();
-        if (event.shiftKey) {
-          useAppStore.getState().redo();
-        } else {
-          useAppStore.getState().undo();
-        }
-      }
-
       if (event.key === 'Delete' || event.key === 'Backspace') {
         if (wireEdit && selectedWire) {
           const removed = removeWirePoint(wireEdit.wireId, wireEdit.pointIndex);
@@ -1391,13 +1892,198 @@ export const App = (): ReactElement => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [clearSelection, createSectionAtViewport, duplicateSelected, isReadOnly, removeWirePoint, resetInteraction, saveToLocalStorage, selectedWire, setTool, tool, toggleSimulation, wireEdit]);
+  }, [
+    activeTopTabId,
+    clearSelection,
+    createSectionAtViewport,
+    duplicateSelected,
+    isReadOnly,
+    performEditorRedo,
+    performEditorUndo,
+    removeWirePoint,
+    resetInteraction,
+    saveToLocalStorage,
+    selectedWire,
+    setTool,
+    tool,
+    toggleSimulation,
+    wireEdit,
+  ]);
+
+  useEffect(() => {
+    if (activeTopTabId === 'board') {
+      return;
+    }
+
+    if (!editorTabs.some((tab) => tab.tabId === activeTopTabId)) {
+      setActiveTopTabId('board');
+    }
+  }, [activeTopTabId, editorTabs]);
 
   const statusText = useMemo(() => (isReadOnly ? 'View mode' : selection.kind ? `Selected ${selection.kind}` : 'Ready'), [isReadOnly, selection.kind]);
+  const activeEditorAssetId = activeTopTabId === 'board' ? null : editorTabs.find((t) => t.tabId === activeTopTabId)?.assetId ?? null;
+  const activeEditorTab = activeTopTabId === 'board' ? null : editorTabs.find((t) => t.tabId === activeTopTabId) ?? null;
+  const closeEditorTab = useCallback((tabId: string) => {
+    setEditorTabs((currentTabs) => {
+      const nextTabs = currentTabs.filter((tab) => tab.tabId !== tabId);
+      setActiveTopTabId((currentActiveTabId) => (
+        currentActiveTabId === tabId ? nextTabs[nextTabs.length - 1]?.tabId ?? 'board' : currentActiveTabId
+      ));
+      return nextTabs;
+    });
+    setEditorDrafts((draftMap) => {
+      const nextDraftMap = { ...draftMap };
+      delete nextDraftMap[tabId];
+      return nextDraftMap;
+    });
+    setEditorWireDrafts((draftMap) => {
+      const nextDraftMap = { ...draftMap };
+      delete nextDraftMap[tabId];
+      return nextDraftMap;
+    });
+    setEditorSelectedWireIdByTab((selectionMap) => {
+      const nextSelectionMap = { ...selectionMap };
+      delete nextSelectionMap[tabId];
+      return nextSelectionMap;
+    });
+    setEditorDirtyTabs((dirtyMap) => {
+      const nextDirtyMap = { ...dirtyMap };
+      delete nextDirtyMap[tabId];
+      return nextDirtyMap;
+    });
+    delete editorBaselinesRef.current[tabId];
+    delete editorHistoryRef.current[tabId];
+  }, []);
+
+  const openCreateEditorTab = useCallback((kind: string | null) => {
+    const tabId = crypto.randomUUID();
+    const defaultWidth = 193;
+    const defaultHeight = 100;
+    const defaultPinCount = 4;
+    const defaultName = kind === 'base' ? 'Новая фишка' : 'Новый компонент';
+    const nextTab: EditorTab = {
+      tabId,
+      mode: 'create',
+      assetId: null,
+      title: defaultName,
+      initialKind: kind,
+      name: defaultName,
+      color: '#5b8cff',
+      useDefaultHeaderColor: true,
+      pinCount: defaultPinCount,
+      description: '',
+      width: defaultWidth,
+      height: defaultHeight,
+    };
+
+    const nextDraft = createGeneratedPortDrafts(defaultPinCount, defaultWidth, defaultHeight);
+
+    setEditorTabs((currentTabs) => [...currentTabs, nextTab]);
+    setEditorDrafts((draftMap) => ({ ...draftMap, [tabId]: nextDraft }));
+    setEditorWireDrafts((draftMap) => ({ ...draftMap, [tabId]: [] }));
+    setEditorSelectedWireIdByTab((selectionMap) => ({ ...selectionMap, [tabId]: null }));
+    setEditorDirtyTabs((dirtyMap) => ({ ...dirtyMap, [tabId]: false }));
+    const baselineSnapshot = getEditorSnapshot(tabId, {
+      tab: nextTab,
+      draft: nextDraft,
+      wireDraft: [],
+    });
+    if (baselineSnapshot) {
+      editorBaselinesRef.current[tabId] = baselineSnapshot;
+      editorHistoryRef.current[tabId] = { undo: [], redo: [] };
+    }
+    setActiveTopTabId(tabId);
+  }, [getEditorSnapshot]);
+
+  const openEditEditorTab = useCallback((assetId: string) => {
+    const existingTab = editorTabs.find((tab) => tab.assetId === assetId);
+    if (existingTab) {
+      setActiveTopTabId(existingTab.tabId);
+      return;
+    }
+
+    const asset = schema.assets.find((item) => item.id === assetId);
+    if (!asset) {
+      return;
+    }
+
+    const tabId = crypto.randomUUID();
+    const pinCount = Math.max(1, Math.floor((asset.points?.length ?? 0) / 2) || 1);
+    const nextTab: EditorTab = {
+      tabId,
+      mode: 'edit',
+      assetId,
+      title: asset.name,
+      initialKind: asset.kind ?? null,
+      name: asset.name,
+      color: asset.color ?? '#5b8cff',
+      useDefaultHeaderColor: !asset.color,
+      pinCount,
+      description: asset.description,
+      width: asset.size.width,
+      height: asset.size.height,
+    };
+
+    const nextDraft = assetToPortDrafts(asset);
+    const nextWireDraft = assetToPortWireDrafts(asset);
+
+    setEditorTabs((currentTabs) => [...currentTabs, nextTab]);
+    setEditorDrafts((draftMap) => ({ ...draftMap, [tabId]: nextDraft }));
+    setEditorWireDrafts((draftMap) => ({ ...draftMap, [tabId]: nextWireDraft }));
+    setEditorSelectedWireIdByTab((selectionMap) => ({ ...selectionMap, [tabId]: null }));
+    setEditorDirtyTabs((dirtyMap) => ({ ...dirtyMap, [tabId]: false }));
+    const baselineSnapshot = getEditorSnapshot(tabId, {
+      tab: nextTab,
+      draft: nextDraft,
+      wireDraft: nextWireDraft,
+    });
+    if (baselineSnapshot) {
+      editorBaselinesRef.current[tabId] = baselineSnapshot;
+      editorHistoryRef.current[tabId] = { undo: [], redo: [] };
+    }
+    setActiveTopTabId(tabId);
+  }, [editorTabs, getEditorSnapshot, schema.assets]);
+
   return (
     <Shell>
+      <TopTabsBar>
+        <TopTabsSide>
+          <TopChromeButton type="button" $active={activeTopTabId === 'board'} onClick={() => setActiveTopTabId('board')} aria-label="Перейти к доске">
+            <Icon src={houseIcon} label="Доска" size={18} />
+          </TopChromeButton>
+        </TopTabsSide>
+        <TopTabsScroller>
+          {editorTabs.map((tab) => (
+            <TopTabButton key={tab.tabId} type="button" $active={activeTopTabId === tab.tabId} onClick={() => setActiveTopTabId(tab.tabId)} aria-label={`Открыть ${tab.title}`}>
+              <TopTabIcon>
+                <Icon src={fileIcon} label={tab.title} size={18} />
+              </TopTabIcon>
+              <TopTabTitle>{tab.title}</TopTabTitle>
+              {editorDirtyTabs[tab.tabId] ? <TopTabDirtyDot aria-label="Несохраненные изменения" /> : null}
+              <TopTabCloseButton type="button" aria-label={`Закрыть ${tab.title}`} onClick={(event) => { event.stopPropagation(); closeEditorTab(tab.tabId); }}>
+                <Icon src={closeIcon} label="Закрыть" size={14} />
+              </TopTabCloseButton>
+            </TopTabButton>
+          ))}
+        </TopTabsScroller>
+        <TopTabsSide>
+          <TopChromeButton type="button" onClick={() => openCreateEditorTab(null)} aria-label="Создать новый компонент">
+            <Icon src={plusIcon} label="Создать" size={18} />
+          </TopChromeButton>
+        </TopTabsSide>
+      </TopTabsBar>
       <Workspace>
-        <AssetsPanel projectName="WireCAD" workspaceLabel={workspaceLabel} workspaceKind={workspaceKind} onCreateAsset={handleCreateCustomAsset} onEditAsset={handleEditCustomAsset} onCreateSection={createSectionAtViewport} onBackToProject={handleBackToProject} onCenterLayer={(request) => {
+        <AssetsPanel projectName="WireCAD" workspaceLabel={workspaceLabel} workspaceKind={workspaceKind} activeEditorAssetId={activeEditorAssetId} activeEditorTabMode={activeEditorTab?.mode ?? null} activeEditorDraft={activeEditorTab ? editorDrafts[activeEditorTab.tabId] ?? null : null} activeEditorWireDraft={activeEditorTab ? editorWireDrafts[activeEditorTab.tabId] ?? null : null} activeEditorSelectedWireId={activeEditorTab ? editorSelectedWireIdByTab[activeEditorTab.tabId] ?? null : null} onSelectEditorWire={(wireId: string | null) => {
+          if (!activeEditorTab) {
+            return;
+          }
+          setEditorSelectedWireIdByTab((selectionMap) => ({ ...selectionMap, [activeEditorTab.tabId]: wireId }));
+        }} onCreateAsset={(options) => {
+          const kind = options?.kind ?? null;
+          openCreateEditorTab(kind);
+        }} onEditAsset={(assetId: string) => {
+          openEditEditorTab(assetId);
+        }} onCreateSection={createSectionAtViewport} onBackToProject={handleBackToProject} onCenterLayer={(request) => {
           if (request.kind === 'instance') {
             const instance = schema.instances.find((item) => item.id === request.id);
             const asset = instance ? schema.assets.find((item) => item.id === instance.assetId) : null;
@@ -1445,7 +2131,63 @@ export const App = (): ReactElement => {
               setSelection({ kind: 'wire', ids: [selectedWire.id] });
             }
           }} onDrop={handleDrop} onDragOver={handleDragOver} onContextMenu={handleCanvasContextMenu}>
-            <CanvasView onReady={onCanvasReady} />
+            {/* Top-level tab bar is shown above Workspace; inner duplicate removed */}
+
+            {activeTopTabId !== 'board' ? (
+              (() => {
+                const tab = editorTabs.find((t) => t.tabId === activeTopTabId);
+                if (!tab) {
+                  return <CanvasView onReady={onCanvasReady} />;
+                }
+                return <CustomComponentEditor
+                  key={tab.tabId}
+                  mode={tab.mode}
+                  assetId={tab.assetId}
+                  initialKind={tab.initialKind ?? null}
+                  draft={editorDrafts[tab.tabId] ?? undefined}
+                  wireDraft={editorWireDrafts[tab.tabId] ?? undefined}
+                  selectedWireId={editorSelectedWireIdByTab[tab.tabId] ?? null}
+                  metaName={tab.name}
+                  metaColor={tab.color}
+                  metaUseDefaultHeaderColor={tab.useDefaultHeaderColor}
+                  metaPinCount={tab.pinCount}
+                  metaDescription={tab.description}
+                  metaWidth={tab.width}
+                  metaHeight={tab.height}
+                  onMetaChange={(meta) => {
+                    applyEditorMetaChange(tab.tabId, meta);
+                  }}
+                  onDraftChange={(d) => {
+                    applyEditorDraftChange(tab.tabId, d);
+                  }}
+                  onWireDraftChange={(d) => {
+                    applyEditorWireDraftChange(tab.tabId, d);
+                  }}
+                  onSelectedWireChange={(wireId: string | null) => {
+                    setEditorSelectedWireIdByTab((selectionMap) => ({ ...selectionMap, [tab.tabId]: wireId }));
+                  }}
+                  onClose={() => closeEditorTab(tab.tabId)}
+                  onSaveReady={(saveFn) => { saveEditorRef.current = saveFn; }}
+                  onSaved={(assetId, name) => {
+                    setEditorTabs((tabs) => tabs.map((item) => (item.tabId === tab.tabId ? { ...item, assetId, title: name, name, mode: 'edit' } : item)));
+                    const currentSnapshot = getEditorSnapshot(tab.tabId);
+                    if (currentSnapshot) {
+                      const savedSnapshot: EditorSnapshot = {
+                        ...currentSnapshot,
+                        meta: {
+                          ...currentSnapshot.meta,
+                          name,
+                        },
+                      };
+                      editorBaselinesRef.current[tab.tabId] = savedSnapshot;
+                      editorHistoryRef.current[tab.tabId] = { undo: [], redo: [] };
+                      setEditorDirtyTabs((dirtyMap) => ({ ...dirtyMap, [tab.tabId]: false }));
+                    }
+                  }} />;
+              })()
+            ) : (
+              <CanvasView onReady={onCanvasReady} />
+            )}
             <Overlay>{simulation ? `${workspaceLabel} · ${statusText} · ${simulation.activeWireIds.length} active wires · ${simulation.issues.length} issues` : `${workspaceLabel} · ${statusText}`}</Overlay>
             {canvasContextMenu && (
               <CanvasContextMenu ref={canvasContextMenuRef} style={{ left: canvasContextMenu.x, top: canvasContextMenu.y }} onMouseDown={(event) => event.stopPropagation()}>
@@ -1466,20 +2208,102 @@ export const App = (): ReactElement => {
             )}
           </Center>
         </Viewport>
-        <PropertiesPanel workspaceLabel={workspaceLabel} onOpenBlueprint={handleOpenBlueprint} />
+        <PropertiesPanel
+          workspaceLabel={workspaceLabel}
+          onOpenBlueprint={handleOpenBlueprint}
+          activeEditorTabMode={activeEditorTab?.mode ?? null}
+          activeEditorTabId={activeEditorTab?.tabId ?? null}
+          activeEditorMeta={activeEditorTab ? {
+            name: activeEditorTab.name,
+            color: activeEditorTab.color,
+            useDefaultHeaderColor: activeEditorTab.useDefaultHeaderColor,
+            pinCount: activeEditorTab.pinCount,
+            description: activeEditorTab.description,
+            width: activeEditorTab.width,
+            height: activeEditorTab.height,
+          } : null}
+          activeEditorDraft={activeEditorTab ? editorDrafts[activeEditorTab.tabId] ?? null : null}
+          activeEditorWire={activeEditorTab
+            ? (editorWireDrafts[activeEditorTab.tabId] ?? []).find((wire) => wire.id === (editorSelectedWireIdByTab[activeEditorTab.tabId] ?? null)) ?? null
+            : null}
+          onUpdateEditorMeta={(meta) => {
+            if (!activeEditorTab) return;
+            applyEditorMetaChange(activeEditorTab.tabId, meta);
+          }}
+          onUpdateEditorDraft={(draft) => {
+            if (!activeEditorTab) return;
+            applyEditorDraftChange(activeEditorTab.tabId, draft);
+          }}
+          onUpdateEditorWire={(wireId: string, patch: Partial<Pick<PortWireDraft, 'label' | 'crossSection' | 'colorMode' | 'colors' | 'thickness'>>) => {
+            if (!activeEditorTab) return;
+            const currentWires = editorWireDrafts[activeEditorTab.tabId] ?? [];
+            const nextWires = currentWires.map((wire) => {
+              if (wire.id !== wireId) {
+                return wire;
+              }
+
+              const nextColorMode = patch.colorMode ?? wire.colorMode;
+              const nextPrimaryColor = patch.colors?.[0] ?? wire.colors[0] ?? '#7fa7ff';
+              const nextSecondaryColor = patch.colors?.[1] ?? wire.colors[1] ?? wire.colors[0] ?? '#7fa7ff';
+              const nextColors: [string, string?] = nextColorMode === 'dual'
+                ? [nextPrimaryColor, nextSecondaryColor]
+                : [nextPrimaryColor];
+              return {
+                ...wire,
+                ...patch,
+                colorMode: nextColorMode,
+                colors: nextColors,
+                thickness: Math.max(1, patch.thickness ?? wire.thickness ?? 1.8),
+                label: patch.label ?? wire.label ?? '',
+              };
+            });
+
+            applyEditorWireDraftChange(activeEditorTab.tabId, nextWires);
+          }}
+          onDeleteEditorWire={(wireId: string) => {
+            if (!activeEditorTab) return;
+            const currentWires = editorWireDrafts[activeEditorTab.tabId] ?? [];
+            const nextWires = currentWires.filter((wire) => wire.id !== wireId);
+            applyEditorWireDraftChange(activeEditorTab.tabId, nextWires);
+            setEditorSelectedWireIdByTab((selectionMap) => ({ ...selectionMap, [activeEditorTab.tabId]: null }));
+          }}
+          onSaveEditor={activeEditorTab ? () => saveEditorRef.current?.() : undefined}
+          onCancelEditor={activeEditorTab ? () => closeEditorTab(activeEditorTab.tabId) : undefined}
+        />
       </Workspace>
       <Toolbar />
-      {customComponentEditor && (
-        <CustomComponentModal
-          isOpen
-          mode={customComponentEditor.mode}
-          initialDraft={customComponentEditor.draft}
-          editingAssetId={customComponentEditor.assetId}
-          onClose={handleCloseCustomComponent}
-          onSave={handleSaveCustomComponent}
-        />
-      )}
+      {/* Custom component modal removed */}
       <HiddenInput key={importSeed} ref={fileInputRef} type="file" accept="application/json" onChange={handleFileChange} />
+      {/* Дропдаун выбора номинала предохранителя */}
+      {fuseDropdown && (
+        <>
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 299 }}
+            onPointerDown={() => setFuseDropdown(null)}
+          />
+          <FuseDropdownMenu style={{ left: fuseDropdown.screenX, top: fuseDropdown.screenY }}>
+            {FUSE_RATINGS.map((rating) => {
+              const inst = schema.instances.find((i) => i.id === fuseDropdown.instanceId);
+              const currentRating = inst?.instanceRating ?? '15 A';
+              return (
+                <FuseDropdownItem
+                  key={rating.label}
+                  $active={currentRating === rating.label}
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => {
+                    updateInstanceRating(fuseDropdown.instanceId, rating.label);
+                    setFuseDropdown(null);
+                  }}
+                >
+                  <FuseRatingDot $color={rating.color} />
+                  {rating.label}
+                </FuseDropdownItem>
+              );
+            })}
+          </FuseDropdownMenu>
+        </>
+      )}
     </Shell>
   );
 };

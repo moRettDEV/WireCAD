@@ -83,40 +83,40 @@ export const Toolbar = (): ReactElement => {
   return (
     <ToolbarRoot>
       <Dock>
-        <ToolButton type="button" title="Move" aria-label="Move tool" $active={tool === 'select'} onClick={() => setTool('select')}>
+        <ToolButton type="button" title="Перемещение" aria-label="Инструмент перемещения" $active={tool === 'select'} onClick={() => setTool('select')}>
           <IconButtonContent>
-            <Icon src={cursorIcon} label="Move tool" />
+            <Icon src={cursorIcon} label="Инструмент перемещения" />
           </IconButtonContent>
         </ToolButton>
-        <ToolButton type="button" title="Wire" aria-label="Wire tool" $active={tool === 'wire'} onClick={() => setTool('wire')}>
+        <ToolButton type="button" title="Провод" aria-label="Инструмент провода" $active={tool === 'wire'} onClick={() => setTool('wire')}>
           <IconButtonContent>
-            <Icon src={wireIcon} label="Wire tool" />
+            <Icon src={wireIcon} label="Инструмент провода" />
           </IconButtonContent>
         </ToolButton>
-        <ToolButton type="button" title="Section" aria-label="Section tool" $active={tool === 'section'} onClick={() => setTool('section')}>
+        <ToolButton type="button" title="Секция" aria-label="Инструмент секции" $active={tool === 'section'} onClick={() => setTool('section')}>
           <IconButtonContent>
-            <Icon src={frameIcon} label="Section tool" />
+            <Icon src={frameIcon} label="Инструмент секции" />
           </IconButtonContent>
         </ToolButton>
-        <ToolButton type="button" title="Route wires" aria-label="Route wires" onClick={routeAllWires}>
+        <ToolButton type="button" title="Проложить провода" aria-label="Проложить провода" onClick={routeAllWires}>
           <IconButtonContent>
-            <Icon src={refreshIcon} label="Route wires" />
+            <Icon src={refreshIcon} label="Проложить провода" />
           </IconButtonContent>
         </ToolButton>
-        <ToolButton type="button" title="Compact layout" aria-label="Compact layout" onClick={compactSchema}>
+        <ToolButton type="button" title="Уплотнить схему" aria-label="Уплотнить схему" onClick={compactSchema}>
           <IconButtonContent>
-            <Icon src={refreshIcon} label="Compact layout" />
+            <Icon src={refreshIcon} label="Уплотнить схему" />
           </IconButtonContent>
         </ToolButton>
         <ToolButton
           type="button"
-          title={simulation ? 'Space · Stop simulation' : 'Space · Play simulation'}
-          aria-label={simulation ? 'Stop simulation' : 'Play simulation'}
+          title={simulation ? 'Пробел · Остановить симуляцию' : 'Пробел · Запустить симуляцию'}
+          aria-label={simulation ? 'Остановить симуляцию' : 'Запустить симуляцию'}
           $active={Boolean(simulation)}
           onClick={toggleSimulation}
         >
           <IconButtonContent>
-            <Icon src={simulation ? stopIcon : playIcon} label={simulation ? 'Stop simulation' : 'Play simulation'} />
+            <Icon src={simulation ? stopIcon : playIcon} label={simulation ? 'Остановить симуляцию' : 'Запустить симуляцию'} />
           </IconButtonContent>
         </ToolButton>
         <ShortcutChip>{Math.round(zoom * 100)}%</ShortcutChip>

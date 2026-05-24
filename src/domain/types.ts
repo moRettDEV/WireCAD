@@ -17,6 +17,38 @@ export interface AssetPoint {
   label?: string;
 }
 
+/** Эндпоинт провода: внешний пин или порт внутреннего экземпляра */
+export interface AssetWireEndpoint {
+  kind: 'port' | 'instance-port';
+  /** id пина компонента (внешний) или assetPointId (у внутреннего экземпляра) */
+  portId: string;
+  /** Заполняется для kind === 'instance-port' */
+  instanceId?: string;
+}
+
+export interface AssetInternalWire {
+  id: string;
+  /** @deprecated использовать from/to */
+  fromPointId?: string;
+  /** @deprecated использовать from/to */
+  toPointId?: string;
+  /** Расширенный формат эндпоинтов */
+  from?: AssetWireEndpoint;
+  to?: AssetWireEndpoint;
+  colorMode?: WireColorMode;
+  colors?: [string, string?];
+  thickness?: number;
+  crossSection?: number;
+  label?: string;
+}
+
+/** Экземпляр компонента внутри кастомного узла */
+export interface InternalInstance {
+  id: string;
+  assetId: string;
+  position: XY;
+}
+
 export interface Asset {
   id: string;
   name: string;
@@ -25,7 +57,13 @@ export interface Asset {
   group: string;
   description: string;
   image?: string;
+  /** Цвет акцентной шапки ноды на канвасе */
+  color?: string;
+  /** Номинал предохранителя, например '15 A' */
+  rating?: string;
   points: AssetPoint[];
+  internalWires?: AssetInternalWire[];
+  internalInstances?: InternalInstance[];
   size: { width: number; height: number };
   splitterOutputCount?: number;
   blueprint?: BlueprintGraph;
@@ -38,6 +76,8 @@ export interface Instance {
   position: XY;
   rotation?: number;
   isOn?: boolean;
+  /** Выбранный номинал предохранителя, переопределяет asset.rating */
+  instanceRating?: string;
 }
 
 export interface WirePoint extends XY {

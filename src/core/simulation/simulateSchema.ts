@@ -144,14 +144,31 @@ const evaluateComponent = (
     }
 
     if (definition.behavior === 'relay') {
-      const coilGroundIndex = definition.ports.findIndex((port) => port.id === '85');
-      const coilPowerIndex = definition.ports.findIndex((port) => port.id === '86');
-      const coilGroundPointId = pointIds[coilGroundIndex] ?? null;
-      const coilGroundConnected = coilGroundPointId ? connectedPointIds.has(coilGroundPointId) : false;
-      const coilPowerActive = signals[coilPowerIndex]?.active ?? false;
+      const terminalToIndex = new Map<string, number>();
+      asset.points.forEach((point, pointIndex) => {
+        const normalizedLabel = (point.label ?? '').trim();
+        if (normalizedLabel) {
+          terminalToIndex.set(normalizedLabel, pointIndex);
+        }
+      });
 
-      if (outputIndices.includes(index)) {
-        nextStates.set(pointId, coilPowerActive && coilGroundConnected && mergedInput.active ? mergedInput : inactiveSignal());
+      const powerInIndex = terminalToIndex.get('30') ?? inputIndices[0] ?? -1;
+      const coilGroundIndex = terminalToIndex.get('85') ?? -1;
+      const out86Index = terminalToIndex.get('86') ?? -1;
+      const out87Index = terminalToIndex.get('87') ?? outputIndices[0] ?? -1;
+
+      const inputSignal = powerInIndex >= 0 ? (signals[powerInIndex] ?? inactiveSignal()) : mergedInput;
+      const coilGroundPointId = coilGroundIndex >= 0 ? (pointIds[coilGroundIndex] ?? null) : null;
+      const coilGroundConnected = coilGroundPointId ? connectedPointIds.has(coilGroundPointId) : false;
+      const relayConducting = inputSignal.active && coilGroundConnected;
+
+      if (index === out86Index || index === out87Index || outputIndices.includes(index)) {
+        nextStates.set(pointId, relayConducting ? inputSignal : inactiveSignal());
+        return;
+      }
+
+      if (index === powerInIndex || role === 'input') {
+        nextStates.set(pointId, inputSignal.active ? inputSignal : currentSignal);
         return;
       }
 
@@ -160,7 +177,7 @@ const evaluateComponent = (
         return;
       }
 
-      nextStates.set(pointId, mergedInput.active ? mergedInput : currentSignal);
+      nextStates.set(pointId, inputSignal.active ? inputSignal : currentSignal);
       return;
     }
 
@@ -197,6 +214,67 @@ const pushConflict = (issues: SimulationIssue[], nodeId: string, sourceIds: stri
   }
 };
 
+/**
+ * Вычисляет состояния портов кастомного компонента на основе asset.internalWires.
+ * Если соединений нет — все порты изолированы (не проводят сигнал).
+ */
+const evaluateByInternalWires = (
+  asset: Asset,
+  pointIds: string[],
+  pointStates: Map<string, SimulationNodeState>,
+): Map<string, Signal> => {
+  const result = new Map<string, Signal>(
+    pointIds.map((id) => [id, cloneSignal(pointStates.get(id)?.signal ?? inactiveSignal())]),
+  );
+
+  const internalWires = asset.internalWires ?? [];
+  if (internalWires.length === 0) {
+    // Нет внутренних соединений — все порты изолированы
+    return new Map(pointIds.map((id) => [id, inactiveSignal()]));
+  }
+
+  // Строим маппинг assetPointId → instancePointId (формат instanceId:assetPointId)
+  const assetToInstance = new Map<string, string>();
+  for (const pid of pointIds) {
+    const colonIndex = pid.indexOf(':');
+    if (colonIndex === -1) continue;
+    const assetPointId = pid.slice(colonIndex + 1);
+    assetToInstance.set(assetPointId, pid);
+  }
+
+  // Двунаправленный граф смежности
+  const adjacency = new Map<string, string[]>();
+  for (const wire of internalWires) {
+    const fromPid = assetToInstance.get(wire.fromPointId ?? '');
+    const toPid = assetToInstance.get(wire.toPointId ?? '');
+    if (!fromPid || !toPid) continue;
+    if (!adjacency.has(fromPid)) adjacency.set(fromPid, []);
+    if (!adjacency.has(toPid)) adjacency.set(toPid, []);
+    adjacency.get(fromPid)!.push(toPid);
+    adjacency.get(toPid)!.push(fromPid);
+  }
+
+  // Распространяем сигналы по графу
+  const maxIterations = Math.max(1, pointIds.length);
+  for (let iteration = 0; iteration < maxIterations; iteration += 1) {
+    let didChange = false;
+    for (const [fromPid, targets] of adjacency.entries()) {
+      const fromSignal = result.get(fromPid) ?? inactiveSignal();
+      if (!fromSignal.active) continue;
+      for (const toPid of targets) {
+        const current = result.get(toPid) ?? inactiveSignal();
+        if (!current.active) {
+          result.set(toPid, { active: true, sourceId: fromSignal.sourceId });
+          didChange = true;
+        }
+      }
+    }
+    if (!didChange) break;
+  }
+
+  return result;
+};
+
 const evaluateCustomGraph = (
   schema: SchemaState,
   asset: Asset,
@@ -214,10 +292,14 @@ const evaluateCustomGraph = (
   // If the simple connections array is provided and there are no internal instances/wires,
   // evaluate using the lightweight adjacency approach (backwards compatible).
   const simpleConnections = Array.isArray((logic as any).connections) ? (logic as any).connections as CustomGraphConnection[] : [];
-  const internalInstances = Array.isArray((logic as any).internalInstances) ? (logic as any).internalInstances as Array<{ id: string; assetId: string; x?: number; y?: number; position?: { x?: number; y?: number } }> : [];
-  const internalWires = Array.isArray((logic as any).internalWires) ? (logic as any).internalWires as Array<{ id: string; points: Array<{ id: string; x: number; y: number }>; from?: any; to?: any; thickness?: number }> : [];
+  // Сначала пробуем internalInstances прямо на ассете, затем из logic
+  const internalInstances = Array.isArray(asset.internalInstances) && asset.internalInstances.length > 0
+    ? asset.internalInstances.map((inst) => ({ id: inst.id, assetId: inst.assetId, position: inst.position, x: inst.position.x, y: inst.position.y }))
+    : Array.isArray((logic as any).internalInstances) ? (logic as any).internalInstances as Array<{ id: string; assetId: string; x?: number; y?: number; position?: { x?: number; y?: number } }> : [];
+  // Провода из internalWires ассета или из logic
+  const rawInternalWires = Array.isArray((logic as any).internalWires) ? (logic as any).internalWires as Array<{ id: string; points: Array<{ id: string; x: number; y: number }>; from?: any; to?: any; thickness?: number }> : [];
 
-  if (internalInstances.length === 0 && internalWires.length === 0 && simpleConnections.length > 0) {
+  if (internalInstances.length === 0 && rawInternalWires.length === 0 && simpleConnections.length > 0) {
     const adjacency = new Map<string, string[]>();
     for (const connection of simpleConnections) {
       if (!signals.has(connection.fromPortId) || !signals.has(connection.toPortId)) {
@@ -288,25 +370,44 @@ const evaluateCustomGraph = (
   }
 
   // map internal wires into subSchema wires
-  for (const w of internalWires) {
-    const makeEndpoint = (ref: any): string | null => {
-      if (!ref) return null;
-      if (ref.kind === 'instance') {
-        if (!ref.instanceId || !ref.assetPointId) return null;
-        return `${ref.instanceId}:${ref.assetPointId}`;
-      }
-      if (ref.kind === 'port') {
-        if (!ref.portId) return null;
-        return `${EXT_ID}:${ref.portId}`;
-      }
-      return null;
-    };
+  // Поддерживаем как rawInternalWires из logic, так и asset.internalWires с from/to эндпоинтами
+  const makeEndpoint = (ref: any): string | null => {
+    if (!ref) return null;
+    // Новый формат: { kind: 'port'|'instance-port', portId, instanceId? }
+    if (ref.kind === 'instance-port') {
+      if (!ref.instanceId || !ref.portId) return null;
+      return `${ref.instanceId}:${ref.portId}`;
+    }
+    if (ref.kind === 'port') {
+      if (!ref.portId) return null;
+      return `${EXT_ID}:${ref.portId}`;
+    }
+    // Легаси формат из logic: { kind: 'instance', instanceId, assetPointId }
+    if (ref.kind === 'instance') {
+      if (!ref.instanceId || !ref.assetPointId) return null;
+      return `${ref.instanceId}:${ref.assetPointId}`;
+    }
+    return null;
+  };
 
+  for (const w of rawInternalWires) {
     const fromPointId = makeEndpoint(w.from) ?? '';
     const toPointId = makeEndpoint(w.to) ?? '';
     const path = (w.points ?? []).map((p: any) => ({ id: p.id ?? crypto.randomUUID(), x: p.x, y: p.y }));
-    // use a minimal Wire shape compatible with resolver utilities
     subSchema.wires.push({ id: w.id, fromPointId, toPointId, path, colorMode: 'single', colors: ['#5b8cff'], thickness: w.thickness ?? 1.5, length: 0, label: '' });
+  }
+
+  // Добавляем провода из нового формата asset.internalWires (с instance-port эндпоинтами)
+  if (internalInstances.length > 0) {
+    for (const aw of asset.internalWires ?? []) {
+      if (!aw.from || !aw.to) continue;
+      if (aw.from.kind === 'port' && aw.to.kind === 'port') continue; // простые pin-to-pin обрабатывает evaluateByInternalWires
+      const fromPointId = makeEndpoint(aw.from) ?? '';
+      const toPointId = makeEndpoint(aw.to) ?? '';
+      if (!fromPointId || !toPointId) continue;
+      if (subSchema.wires.some((wire) => wire.id === aw.id)) continue;
+      subSchema.wires.push({ id: aw.id, fromPointId, toPointId, path: [], colorMode: 'single', colors: ['#5b8cff'], thickness: 1.5, length: 0, label: '' });
+    }
   }
 
   // Build initial node states for the subSchema
@@ -373,9 +474,12 @@ const evaluateCustomGraph = (
       if (!instAsset) continue;
       const inst = subSchema.instances.find((i) => i.id === instId) ?? { isOn: false } as any;
       const ids = records.map((r) => r.id);
+      const subCustomLogic = instAsset.kind === 'custom' ? (instAsset.logic?.logic as CustomGraphLogic | undefined) : undefined;
       let evaluated: Map<string, Signal>;
-      if (instAsset.kind === 'custom') {
+      if (instAsset.kind === 'custom' && subCustomLogic?.kind === 'custom-graph') {
         evaluated = evaluateCustomGraph(schema, instAsset, ids, propagatedStates);
+      } else if (instAsset.kind === 'custom') {
+        evaluated = evaluateByInternalWires(instAsset, ids, propagatedStates);
       } else {
         evaluated = evaluateComponent(getComponentDefinition(instAsset.type, instAsset.points.length), propagatedStates, ids, inst, instAsset, subConnectedPointIds);
       }
@@ -486,8 +590,10 @@ export const simulateSchema = (schema: SchemaState, maxIterations = 12): Simulat
 
       const pointIds = records.map((record) => record.id);
       const customGraphLogic = asset.kind === 'custom' ? (asset.logic?.logic as CustomGraphLogic | undefined) : undefined;
-      const evaluated = asset.kind === 'custom' && customGraphLogic?.kind === 'custom-graph'
+      const evaluated = asset.kind === 'custom' && (customGraphLogic?.kind === 'custom-graph' || (asset.internalInstances?.length ?? 0) > 0)
         ? evaluateCustomGraph(schema, asset, pointIds, propagatedStates)
+        : asset.kind === 'custom'
+        ? evaluateByInternalWires(asset, pointIds, propagatedStates)
         : evaluateComponent(getComponentDefinition(asset.type, asset.points.length), propagatedStates, pointIds, instance, asset, connectedPointIds);
       for (const [pointId, signal] of evaluated.entries()) {
         const state = nextStates.get(pointId);

@@ -21,8 +21,8 @@ const relay: ComponentDefinition = {
   ports: [
     { id: '30', role: 'input', label: '30' },
     { id: '85', role: 'control', label: '85' },
-    { id: '87', role: 'output', label: '87' },
     { id: '86', role: 'control', label: '86' },
+    { id: '87', role: 'output', label: '87' },
   ],
 };
 

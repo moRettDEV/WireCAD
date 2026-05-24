@@ -5,6 +5,7 @@ import type { Asset, Instance, InteractionState, SchemaState, SelectionState, Wi
 import { distance } from '../shared/math';
 import { getWireMidpoint, resolveWirePoints } from '../shared/wireGeometry';
 import type { SimulationResult } from '../core/graph/types';
+import { getFuseRatingColor } from '../domain/fuseRatings';
 
 interface CanvasEngineOptions {
   canvas: HTMLCanvasElement;
@@ -461,14 +462,27 @@ export class CanvasEngine {
       const selected = selection.kind === 'instance' && selection.ids.includes(instance.id);
       const hovered = hoverInstanceId === instance.id;
       const isBlueprint = asset.kind === 'blueprint' || asset.type === 'blueprint';
+      const isCustom = asset.kind === 'custom';
+
+      if (isCustom) {
+        this.drawCustomInstance(instance, asset, bounds, selected, hovered, zoom, simulation);
+        continue;
+      }
+
+      if (!isBlueprint) {
+        this.drawBaseInstance(instance, asset, bounds, selected, hovered, simulation);
+        continue;
+      }
+
+      /* ── Blueprint rendering (без изменений) ── */
       const highlight = selected || hovered;
       this.context.save();
-      if (highlight && isBlueprint) {
+      if (highlight) {
         this.context.shadowColor = hovered ? 'rgba(139, 92, 246, 0.36)' : 'rgba(91, 140, 255, 0.28)';
         this.context.shadowBlur = hovered ? 20 : 12;
       }
-      this.context.fillStyle = selected ? '#1b2234' : hovered ? (isBlueprint ? '#1b1f2c' : '#1a1e26') : '#171a21';
-      this.context.strokeStyle = selected ? '#5b8cff' : hovered ? (isBlueprint ? '#9f7bff' : '#5b8cff') : '#32394b';
+      this.context.fillStyle = selected ? '#1b2234' : hovered ? '#1b1f2c' : '#171a21';
+      this.context.strokeStyle = selected ? '#5b8cff' : hovered ? '#9f7bff' : '#32394b';
       this.context.lineWidth = selected ? 3 : hovered ? 2.5 : 1.5;
       this.roundedRect(bounds.x, bounds.y, bounds.width, bounds.height, 12);
       this.context.fill();
@@ -476,7 +490,7 @@ export class CanvasEngine {
       if (hovered) {
         this.context.save();
         this.context.globalAlpha = 0.16;
-        this.context.fillStyle = isBlueprint ? '#8b5cf6' : '#5b8cff';
+        this.context.fillStyle = '#8b5cf6';
         this.roundedRect(bounds.x + 1, bounds.y + 1, bounds.width - 2, bounds.height - 2, 11);
         this.context.fill();
         this.context.restore();
@@ -484,18 +498,673 @@ export class CanvasEngine {
       this.context.fillStyle = '#e8ecf3';
       this.context.font = '600 14px Inter, system-ui';
       this.context.fillText(asset.name, bounds.x + 12, bounds.y + 22);
-      if (zoom >= 0.95) {
+      if (zoom >= 0.95 && asset.description) {
         this.context.fillStyle = '#8d96a8';
         this.context.font = '12px Inter, system-ui';
-        this.context.fillText(asset.description, bounds.x + 12, bounds.y + 40);
-      }
-      if (asset.type === 'switch') {
-        this.drawSwitchState(instance, bounds);
-      }
-      if (asset.type === 'lamp') {
-        this.drawLampGlow(instance, asset, bounds, simulation);
+        const descX = bounds.x + 12;
+        const descY = bounds.y + 40;
+        const maxWidth = Math.max(24, bounds.width - 24);
+        const lineHeight = 16;
+        const maxLines = Math.max(1, Math.floor((bounds.height - 40) / lineHeight));
+        this.drawWrappedText(asset.description, descX, descY, maxWidth, lineHeight, maxLines);
       }
       this.context.restore();
+    }
+  }
+
+  /**
+   * Рисует базовый компонент 1:1 по дизайну Figma.
+   * Специальная обработка:
+    *   pin-in / pin-out → строка: цветная точка 7px + подпись (без pill)
+   *   switch → Off/On chip, оба полупрямоугольника всегда видны
+   *   fuse   → chip с цветной полосой номинала + chevron ▾
+   *   lamp   → радиальный жёлтый glow при активном сигнале
+   */
+  private drawBaseInstance(
+    instance: Instance,
+    asset: Asset,
+    bounds: { x: number; y: number; width: number; height: number },
+    selected: boolean,
+    hovered: boolean,
+    simulation: SimulationResult | null,
+  ): void {
+    const ctx = this.context;
+    const { x, y, width, height } = bounds;
+    const R = 8;
+    const HEADER_H = 24;
+    const PAD = 8;
+    const CHIP_H = 20;
+    const DOT_R = 3.5;
+    const DOT_GAP = 4;
+    const accentColor = asset.color ?? '#5b8cff';
+    const instanceRating = instance.instanceRating ?? asset.rating ?? '15 A';
+    const fuseColor = asset.type === 'fuse' ? getFuseRatingColor(instanceRating) : accentColor;
+    const hasActiveSignal = asset.points.some((pt) => simulation?.nodes[`${instance.id}:${pt.id}`]?.signal.active ?? false);
+
+    ctx.save();
+
+    /* ══════════════════════════════════════════════════════════
+     * Пин-ноды (Вход / Выход): дизайн Figma (точка + текст)
+     * ══════════════════════════════════════════════════════════ */
+    if (asset.type === 'pin-in' || asset.type === 'pin-out') {
+      const isPinIn = asset.type === 'pin-in';
+      const dotRadius = 3.5;
+      const gap = 4;
+      const yCenter = y + height / 2;
+      const leftDotX = x + dotRadius + 2;
+      const rightDotX = x + width - dotRadius - 2;
+
+      ctx.font = '400 12px Inter, system-ui';
+      ctx.fillStyle = '#ffffff';
+      ctx.textBaseline = 'middle';
+
+      if (selected || hovered) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.strokeStyle = selected ? `${accentColor}ee` : `${accentColor}99`;
+        ctx.lineWidth = selected ? 2 : 1.5;
+        const ringX = isPinIn ? leftDotX : rightDotX;
+        ctx.arc(ringX, yCenter, dotRadius + 3.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.beginPath();
+      ctx.fillStyle = accentColor;
+      ctx.arc(isPinIn ? leftDotX : rightDotX, yCenter, dotRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isPinIn) {
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(asset.name, leftDotX + dotRadius + gap, yCenter);
+      } else {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(asset.name, rightDotX - dotRadius - gap, yCenter);
+      }
+
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
+      ctx.restore();
+      return;
+    }
+
+    /* ══════════════════════════════════════════════════════════
+     * Стандартные ноды
+     * ══════════════════════════════════════════════════════════ */
+
+    /* 1. Тень выделения */
+    if (selected || hovered) {
+      ctx.shadowColor = selected ? `${accentColor}cc` : `${accentColor}66`;
+      ctx.shadowBlur  = selected ? 16 : 8;
+    }
+
+    /* 2. Тело */
+    ctx.fillStyle   = '#2c2b2b';
+    ctx.strokeStyle = selected ? accentColor : hovered ? `${accentColor}bb` : 'rgba(255,255,255,0.10)';
+    ctx.lineWidth   = selected ? 1.5 : 1;
+    this.roundedRect(x, y, width, height, R);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    /* 3. Шапка с цветом ноды (clip по скруглению) */
+    ctx.save();
+    this.roundedRect(x, y, width, height, R);
+    ctx.clip();
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(x, y, width, HEADER_H);
+
+    const isFuseActive = asset.type === 'fuse' && hasActiveSignal;
+    if (isFuseActive) {
+      const gcx = x + width - 12;
+      const gcy = y + height - 10;
+      const gr = Math.max(width, height) * 0.65;
+      const grad = ctx.createRadialGradient(gcx, gcy, 0, gcx, gcy, gr);
+      grad.addColorStop(0,    `${fuseColor}bf`);
+      grad.addColorStop(0.45, `${fuseColor}66`);
+      grad.addColorStop(0.8,  `${fuseColor}2e`);
+      grad.addColorStop(1,    `${fuseColor}00`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, y + HEADER_H, width, height - HEADER_H);
+    }
+
+    /* 3a. Лампа активна: жёлтый glow внутри тела в нижней части */
+    if (asset.type === 'lamp') {
+      const isPowered = asset.points.some((pt) => simulation?.nodes[`${instance.id}:${pt.id}`]?.signal.active ?? false);
+      if (isPowered) {
+        const gcx = x + width / 2;
+        const gcy = y + height - 8;
+        const gr = height * 0.85;
+        const grad = ctx.createRadialGradient(gcx, gcy, 0, gcx, gcy, gr);
+        grad.addColorStop(0,    'rgba(255,220,58,0.92)');
+        grad.addColorStop(0.38, 'rgba(255,205,42,0.62)');
+        grad.addColorStop(0.72, 'rgba(255,188,32,0.30)');
+        grad.addColorStop(1,    'rgba(255,185,30,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y + HEADER_H, width, height - HEADER_H);
+      }
+    }
+
+    /* 3b. Кнопка активна: внутренний glow в углу ноды (в цвете ноды) */
+    const isSwitchActive = asset.type === 'switch' && Boolean(instance.isOn);
+    if (isSwitchActive) {
+      const gcx = x + width - 12;
+      const gcy = y + height - 10;
+      const gr = height * 0.9;
+      const grad = ctx.createRadialGradient(gcx, gcy, 0, gcx, gcy, gr);
+      grad.addColorStop(0,    `${accentColor}bf`);
+      grad.addColorStop(0.42, `${accentColor}73`);
+      grad.addColorStop(0.78, `${accentColor}2e`);
+      grad.addColorStop(1,    `${accentColor}00`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, y + HEADER_H, width, height - HEADER_H);
+    }
+    ctx.restore();
+
+    /* 7. Название в шапке */
+    ctx.font         = '400 13px Inter, system-ui';
+    ctx.fillStyle    = '#ffffff';
+    ctx.textAlign    = 'left';
+    ctx.textBaseline = 'middle';
+    let title = asset.name;
+    const maxTW = width - PAD * 2;
+    while (title.length > 2 && ctx.measureText(title).width > maxTW) {
+      title = title.slice(0, -1);
+    }
+    if (title.length < asset.name.length) title += '…';
+    ctx.fillText(title, x + PAD, y + HEADER_H / 2);
+
+    /* 8. Chip предохранителя */
+    if (asset.type === 'fuse') {
+      const chipY = y + HEADER_H + PAD;
+      const chipW = width - PAD * 2;
+      ctx.fillStyle = '#383838';
+      this.roundedRect(x + PAD, chipY, chipW, CHIP_H, 4);
+      ctx.fill();
+      /* Цветная левая полоска — цвет номинала */
+      ctx.fillStyle = fuseColor;
+      this.roundedRect(x + PAD, chipY, 4, CHIP_H, 2);
+      ctx.fill();
+      /* Текст номинала */
+      ctx.font         = '400 12px Inter, system-ui';
+      ctx.textAlign    = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle    = '#ffffff';
+      ctx.fillText(instanceRating, x + PAD + 10, chipY + CHIP_H / 2);
+      /* Chevron */
+      ctx.font      = 'bold 9px Inter, system-ui';
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.textAlign = 'right';
+      ctx.fillText('▾', x + width - PAD - 4, chipY + CHIP_H / 2);
+    }
+
+    /* 9. Chip кнопки Off / On */
+    if (asset.type === 'switch') {
+      const isOn  = Boolean(instance.isOn);
+      const chipY = y + HEADER_H + PAD;
+      const halfW = (width - PAD * 2) / 2;
+
+      /* Off — всегда #383838, активна когда !isOn */
+      ctx.fillStyle = isOn ? '#383838' : '#2f2f2f';
+      this.roundedRect(x + PAD, chipY, halfW, CHIP_H, 4);
+      ctx.fill();
+
+      /* On — акцентный цвет когда isOn, иначе #383838 */
+      ctx.fillStyle = isOn ? accentColor : '#383838';
+      this.roundedRect(x + PAD + halfW, chipY, halfW, CHIP_H, 4);
+      ctx.fill();
+
+      ctx.font         = '400 12px Inter, system-ui';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign    = 'center';
+      ctx.fillStyle    = isOn ? 'rgba(255,255,255,0.38)' : '#ffffff';
+      ctx.fillText('Выкл', x + PAD + halfW / 2, chipY + CHIP_H / 2);
+      ctx.fillStyle = isOn ? '#ffffff' : 'rgba(255,255,255,0.38)';
+      ctx.fillText('Вкл', x + PAD + halfW * 1.5, chipY + CHIP_H / 2);
+    }
+
+    /* 10. Декоративные точки и лейблы портов внутри тела */
+    ctx.font         = '400 12px Inter, system-ui';
+    ctx.textBaseline = 'middle';
+    for (const pt of asset.points) {
+      const py      = y + pt.position.y;
+      const isRight = pt.position.x >= width * 0.5;
+      const label   = pt.label ?? pt.type;
+      const dotColor = this.getPortDotColor(pt.type, accentColor);
+
+      if (isRight) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.fillText(label, x + width - PAD - DOT_R * 2 - DOT_GAP, py);
+        ctx.beginPath();
+        ctx.arc(x + width - PAD - DOT_R, py, DOT_R, 0, Math.PI * 2);
+        ctx.fillStyle = dotColor;
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(x + PAD + DOT_R, py, DOT_R, 0, Math.PI * 2);
+        ctx.fillStyle = dotColor;
+        ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.fillText(label, x + PAD + DOT_R * 2 + DOT_GAP, py);
+      }
+    }
+
+    ctx.textAlign    = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.restore();
+  }
+
+  /** Цвет декоративной точки пина внутри тела ноды */
+  private getPortDotColor(type: Asset['points'][number]['type'], accentColor: string): string {
+    if (type === 'power') return '#ff6060';
+    if (type === 'ground') return '#888888';
+    return accentColor;
+  }
+
+  /**
+   * Осветляет hex-цвет на заданный коэффициент [0..1].
+   * Используется для подсветки шапки при выделении ноды.
+   */
+  private lightenColor(hex: string, amount: number): string {
+    const num = parseInt(hex.replace('#', ''), 16);
+    const r = Math.min(255, (num >> 16) + Math.round(255 * amount));
+    const g = Math.min(255, ((num >> 8) & 0xff) + Math.round(255 * amount));
+    const b = Math.min(255, (num & 0xff) + Math.round(255 * amount));
+    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+  }
+
+  /**
+   * Рисует кастомный компонент на главной доске.
+   * Компактный блок с цветной полоской, видимыми внутренними проводами
+   * и лёгким frosted-glass оверлеем.
+   */
+  private drawCustomInstance(
+    instance: Instance,
+    asset: Asset,
+    bounds: { x: number; y: number; width: number; height: number },
+    selected: boolean,
+    hovered: boolean,
+    zoom: number,
+    simulation: SimulationResult | null,
+  ): void {
+    const ctx = this.context;
+    const { x, y, width, height } = bounds;
+    const r = 8;
+    const headerH = 24;
+    const pad = 8;
+    const dotR = 3.5;
+    const dotGap = 4;
+    const accentColor = asset.color ?? '#5b8cff';
+
+    ctx.save();
+
+    /* ── 1. Тень при выделении / hover ── */
+    if (selected || hovered) {
+      ctx.shadowColor = selected ? `${accentColor}cc` : `${accentColor}66`;
+      ctx.shadowBlur = selected ? 16 : 8;
+    }
+
+    /* ── 2. Основной блок ── */
+    ctx.fillStyle = '#2c2b2b';
+    ctx.strokeStyle = selected ? accentColor : hovered ? `${accentColor}bb` : 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = selected ? 1.5 : 1;
+    this.roundedRect(x, y, width, height, r);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    /* ── 3. Шапка ── */
+    ctx.save();
+    this.roundedRect(x, y, width, height, r);
+    ctx.clip();
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(x, y, width, headerH);
+    ctx.restore();
+
+    /* ── 4. Текст шапки ── */
+    ctx.font = '400 13px Inter, system-ui';
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    let title = asset.name;
+    const maxTW = width - pad * 2;
+    while (title.length > 2 && ctx.measureText(title).width > maxTW) {
+      title = title.slice(0, -1);
+    }
+    if (title.length < asset.name.length) title += '…';
+    ctx.fillText(title, x + pad, y + headerH / 2);
+
+    const leftPoints = asset.points
+      .filter((point) => point.position.x < (asset.size?.width ?? width) / 2)
+      .slice()
+      .sort((left, right) => left.position.y - right.position.y);
+    const rightPoints = asset.points
+      .filter((point) => point.position.x >= (asset.size?.width ?? width) / 2)
+      .slice()
+      .sort((left, right) => left.position.y - right.position.y);
+    const rowCount = Math.max(leftPoints.length, rightPoints.length, 1);
+    const rowsTop = y + headerH + 16;
+    const rowsBottom = y + height - 12;
+    const rowsHeight = Math.max(0, rowsBottom - rowsTop);
+    const rowStep = rowCount <= 1 ? 0 : rowsHeight / (rowCount - 1);
+
+    const pointAnchors = new Map<string, { x: number; y: number; side: 'left' | 'right' }>();
+    for (let index = 0; index < leftPoints.length; index += 1) {
+      pointAnchors.set(leftPoints[index].id, {
+        x: x + pad + dotR,
+        y: rowsTop + rowStep * index,
+        side: 'left',
+      });
+    }
+    for (let index = 0; index < rightPoints.length; index += 1) {
+      pointAnchors.set(rightPoints[index].id, {
+        x: x + width - pad - dotR,
+        y: rowsTop + rowStep * index,
+        side: 'right',
+      });
+    }
+
+    /* ── 5. Внутренние провода (всегда видны, с blur-эффектом) ── */
+    if (asset.internalWires && asset.internalWires.length > 0) {
+      ctx.save();
+      this.roundedRect(x + 1, y + 1, width - 2, height - 2, r - 1);
+      ctx.clip();
+
+      // Масштаб из координат ассета в экранный прямоугольник
+      const assetW = asset.size?.width ?? width;
+      const assetH = asset.size?.height ?? height;
+      const scaleX = width / assetW;
+      const scaleY = height / assetH;
+
+      const pointsById = new Map(asset.points.map((point) => [point.id, point]));
+
+      for (const wire of asset.internalWires) {
+        // Поддержка старого и нового форматов
+        const fromId = wire.from?.kind === 'port' ? wire.from.portId : wire.fromPointId;
+        const toId = wire.to?.kind === 'port' ? wire.to.portId : wire.toPointId;
+        if (!fromId || !toId) continue;
+
+        const fromPoint = pointsById.get(fromId);
+        const toPoint = pointsById.get(toId);
+        if (!fromPoint || !toPoint) continue;
+
+        const fromNodeId = `${instance.id}:${fromId}`;
+        const toNodeId = `${instance.id}:${toId}`;
+        const isActive = Boolean(
+          simulation?.nodes[fromNodeId]?.signal.active ||
+          simulation?.nodes[toNodeId]?.signal.active,
+        );
+
+        const fromAnchor = pointAnchors.get(fromId);
+        const toAnchor = pointAnchors.get(toId);
+        const sx = fromAnchor?.x ?? (x + fromPoint.position.x * scaleX);
+        const sy = fromAnchor?.y ?? (y + fromPoint.position.y * scaleY);
+        const ex = toAnchor?.x ?? (x + toPoint.position.x * scaleX);
+        const ey = toAnchor?.y ?? (y + toPoint.position.y * scaleY);
+        const mx = (sx + ex) / 2;
+
+        const colorMode = wire.colorMode === 'dual' ? 'dual' : 'single';
+        const primaryColor = wire.colors?.[0] ?? (isActive ? '#57d39b' : '#8fb0ff');
+        const secondaryColor = wire.colors?.[1] ?? primaryColor;
+        const thickness = Math.max(1, wire.thickness ?? (isActive ? 1.6 : 1.2));
+
+        if (colorMode === 'dual') {
+          const laneWidth = Math.max(1, thickness * 0.5);
+
+          // blur-подложка линий
+          ctx.save();
+          ctx.globalAlpha = isActive ? 0.76 : 0.36;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.shadowBlur = isActive ? 14 : 10;
+
+          ctx.strokeStyle = primaryColor;
+          ctx.shadowColor = primaryColor;
+          ctx.lineWidth = laneWidth + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 1);
+          ctx.lineTo(mx, sy - 1);
+          ctx.lineTo(mx, ey - 1);
+          ctx.lineTo(ex, ey - 1);
+          ctx.stroke();
+
+          ctx.strokeStyle = secondaryColor;
+          ctx.shadowColor = secondaryColor;
+          ctx.lineWidth = laneWidth + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy + 1);
+          ctx.lineTo(mx, sy + 1);
+          ctx.lineTo(mx, ey + 1);
+          ctx.lineTo(ex, ey + 1);
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+
+          // основной контур линий
+          ctx.globalAlpha = isActive ? 0.98 : 0.56;
+          ctx.strokeStyle = primaryColor;
+          ctx.lineWidth = laneWidth;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 1);
+          ctx.lineTo(mx, sy - 1);
+          ctx.lineTo(mx, ey - 1);
+          ctx.lineTo(ex, ey - 1);
+          ctx.stroke();
+
+          ctx.strokeStyle = secondaryColor;
+          ctx.lineWidth = laneWidth;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy + 1);
+          ctx.lineTo(mx, sy + 1);
+          ctx.lineTo(mx, ey + 1);
+          ctx.lineTo(ex, ey + 1);
+          ctx.stroke();
+          ctx.restore();
+          continue;
+        }
+
+        if (isActive) {
+          // активный провод: яркое свечение + контур
+          ctx.save();
+          ctx.shadowColor = primaryColor;
+          ctx.shadowBlur = 18;
+          ctx.strokeStyle = primaryColor;
+          ctx.lineWidth = thickness + 1.3;
+          ctx.globalAlpha = 0.92;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(mx, sy);
+          ctx.lineTo(mx, ey);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          ctx.shadowBlur = 0;
+          ctx.lineWidth = thickness;
+          ctx.globalAlpha = 1;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(mx, sy);
+          ctx.lineTo(mx, ey);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          // неактивный провод: мягкий blur + приглушённый контур
+          ctx.save();
+          ctx.strokeStyle = primaryColor;
+          ctx.lineWidth = thickness + 0.9;
+          ctx.globalAlpha = 0.32;
+          ctx.shadowColor = primaryColor;
+          ctx.shadowBlur = 11;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(mx, sy);
+          ctx.lineTo(mx, ey);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          ctx.shadowBlur = 0;
+          ctx.lineWidth = thickness;
+          ctx.globalAlpha = 0.5;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(mx, sy);
+          ctx.lineTo(mx, ey);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // матовый слой сверху, чтобы провода были «под стеклом» как в Figma
+      const glassGrad = ctx.createLinearGradient(x, y + headerH, x, y + height);
+      glassGrad.addColorStop(0, 'rgba(255,255,255,0.02)');
+      glassGrad.addColorStop(1, 'rgba(18,22,34,0.07)');
+      ctx.fillStyle = glassGrad;
+      ctx.fillRect(x, y + headerH, width, height - headerH);
+
+      ctx.restore(); // снимаем clip
+    }
+
+    /* ── 6. Ряды пинов как в Figma: слева вход, справа выход ── */
+    ctx.font = '400 12px Inter, system-ui';
+    ctx.textBaseline = 'middle';
+    const leftDotColor = '#23a9ff';
+    const rightDotColor = '#d64cff';
+
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+      const rowY = rowsTop + rowStep * rowIndex;
+      const leftPoint = leftPoints[rowIndex] ?? null;
+      const rightPoint = rightPoints[rowIndex] ?? null;
+
+      if (leftPoint) {
+        const leftDotX = x + pad + dotR;
+        ctx.beginPath();
+        ctx.arc(leftDotX, rowY, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = leftDotColor;
+        ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(leftPoint.label ?? leftPoint.type, leftDotX + dotR + dotGap, rowY);
+      }
+
+      if (rightPoint) {
+        const rightDotX = x + width - pad - dotR;
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(rightPoint.label ?? rightPoint.type, rightDotX - dotR - dotGap, rowY);
+        ctx.beginPath();
+        ctx.arc(rightDotX, rowY, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = rightDotColor;
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawInstanceInternalWires(instance: Instance, asset: Asset, emphasized: boolean): void {
+    if (!asset.internalWires || asset.internalWires.length === 0) {
+      return;
+    }
+
+    const pointsById = new Map(asset.points.map((point) => [point.id, point]));
+    this.context.save();
+    this.context.lineCap = 'round';
+    this.context.lineJoin = 'round';
+    this.context.strokeStyle = emphasized ? '#8fb0ff' : 'rgba(152, 167, 194, 0.7)';
+    this.context.lineWidth = emphasized ? 2.4 : 1.8;
+
+    for (const internalWire of asset.internalWires) {
+      const fromId = internalWire.from?.kind === 'port' ? internalWire.from.portId : internalWire.fromPointId;
+      const toId = internalWire.to?.kind === 'port' ? internalWire.to.portId : internalWire.toPointId;
+      if (!fromId || !toId) continue;
+      const fromPoint = pointsById.get(fromId);
+      const toPoint = pointsById.get(toId);
+      if (!fromPoint || !toPoint) {
+        continue;
+      }
+
+      const start = { x: instance.position.x + fromPoint.position.x, y: instance.position.y + fromPoint.position.y };
+      const end = { x: instance.position.x + toPoint.position.x, y: instance.position.y + toPoint.position.y };
+      const middleX = (start.x + end.x) / 2;
+
+      this.context.beginPath();
+      this.context.moveTo(start.x, start.y);
+      this.context.lineTo(middleX, start.y);
+      this.context.lineTo(middleX, end.y);
+      this.context.lineTo(end.x, end.y);
+      this.context.stroke();
+    }
+
+    this.context.restore();
+  }
+
+  private drawWrappedText(text: string, x: number, y: number, maxWidth: number, lineHeight: number, maxLines: number): void {
+    const ctx = this.context;
+    const words = String(text).split(/\s+/);
+    const lines: string[] = [];
+    let currentLine = '';
+
+    for (let i = 0; i < words.length; i += 1) {
+      const word = words[i];
+      const testLine = currentLine ? `${currentLine} ${word}` : word;
+      const metrics = ctx.measureText(testLine);
+      if (metrics.width <= maxWidth) {
+        currentLine = testLine;
+      } else {
+        if (currentLine) {
+          lines.push(currentLine);
+        }
+        // if single word is longer than maxWidth, break the word
+        if (ctx.measureText(word).width > maxWidth) {
+          let sub = '';
+          for (const ch of word) {
+            const t = sub + ch;
+            if (ctx.measureText(t).width <= maxWidth) {
+              sub = t;
+            } else {
+              if (sub) lines.push(sub);
+              sub = ch;
+            }
+          }
+          if (sub) currentLine = sub;
+          else currentLine = '';
+        } else {
+          currentLine = word;
+        }
+      }
+
+      if (lines.length >= maxLines) break;
+    }
+
+    if (lines.length < maxLines && currentLine) {
+      lines.push(currentLine);
+    }
+
+    // truncate with ellipsis if overflowing
+    if (lines.length > maxLines) {
+      lines.length = maxLines;
+    }
+
+    if (lines.length === maxLines) {
+      const lastIndex = lines.length - 1;
+      let last = lines[lastIndex];
+      while (ctx.measureText(`${last}…`).width > maxWidth && last.length > 0) {
+        last = last.slice(0, -1);
+      }
+      lines[lastIndex] = last + (last.length ? '…' : '');
+    }
+
+    for (let i = 0; i < lines.length && i < maxLines; i += 1) {
+      ctx.fillText(lines[i], x, y + i * lineHeight);
     }
   }
 
@@ -519,16 +1188,37 @@ export class CanvasEngine {
   }
 
   private drawPoint(instance: Instance, asset: Asset, assetPoint: Asset['points'][number], selected: boolean, zoom: number, isActive: boolean, issueKind: 'conflict' | 'short_circuit' | null, interactive: boolean): void {
+    const shouldSkipPointVisual = asset.kind === 'base' || asset.kind === 'custom';
+    if (shouldSkipPointVisual) {
+      return;
+    }
+
     const x = instance.position.x + assetPoint.position.x;
     const y = instance.position.y + assetPoint.position.y;
     const radius = interactive ? 5 : 4;
-    const showLabel = zoom >= 1.15 || selected;
-    const baseColor = interactive ? this.getPointColor(assetPoint.type, selected) : '#5a6475';
+    // Для базовых нод лейблы всегда рисуются внутри тела (drawBaseInstance),
+    // поэтому tooltip не показываем — он только для blueprint/custom.
+    const showLabel = (zoom >= 1.15 || selected) && asset.kind !== 'base';
+    const nodeAccentColor = asset.color ?? undefined;
+    const baseColor = interactive ? this.getPointColor(assetPoint.type, selected, nodeAccentColor) : '#5a6475';
+    const isControlPin = asset.type?.toString().startsWith('relay') && assetPoint.type === 'signal';
     const activeColor = '#57d39b';
     this.context.save();
     if (interactive && isActive) {
       this.context.shadowColor = 'rgba(87, 211, 155, 0.8)';
       this.context.shadowBlur = 10;
+    }
+    // relay control pin highlight: draw a subtle warm ring/glow so control pins are easy to spot
+    if (isControlPin) {
+      this.context.save();
+      this.context.beginPath();
+      this.context.strokeStyle = 'rgba(255, 209, 102, 0.95)';
+      this.context.lineWidth = 2.5;
+      this.context.shadowColor = 'rgba(255, 209, 102, 0.35)';
+      this.context.shadowBlur = 12;
+      this.context.arc(x, y, radius + 6, 0, Math.PI * 2);
+      this.context.stroke();
+      this.context.restore();
     }
     this.context.beginPath();
     this.context.globalAlpha = interactive ? 1 : 0.55;
@@ -622,20 +1312,20 @@ export class CanvasEngine {
     this.context.restore();
   }
 
-  private getPointColor(pointType: Asset['points'][number]['type'], selected: boolean): string {
+  private getPointColor(pointType: Asset['points'][number]['type'], selected: boolean, accentColor?: string): string {
     if (selected) {
       return '#ffffff';
     }
     if (pointType === 'power') {
-      return '#ff7b72';
+      return '#ff6060';
     }
     if (pointType === 'ground') {
-      return '#8d96a8';
+      return '#888888';
     }
     if (pointType === 'can_h' || pointType === 'can_l') {
       return '#5b8cff';
     }
-    return '#57d39b';
+    return accentColor ?? '#57d39b';
   }
 
   private roundedRect(x: number, y: number, width: number, height: number, radius: number): void {
